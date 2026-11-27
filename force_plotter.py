@@ -33,7 +33,9 @@ const layout = {
   yaxis:{...axis,title:{text:"Força (N)"}},
   updatemenus:[{type:"buttons",direction:"right",x:0,y:1.04,xanchor:"left",yanchor:"bottom",
     showactive:false,bgcolor:"white",bordercolor:"#cbd0d5",buttons:[
-      {label:"Save",method:"skip"},{label:"Reset",method:"skip"}]}]
+      {label:"Save",method:"skip"},{label:"Reset",method:"skip"},
+      {label:"Zerar força",name:"tare",method:"skip"},
+      {label:"Cancelar tara",name:"cancel_tare",method:"skip"}]}]
 };
 function trace() {
   return {x:[],y:[],type:"scatter",mode:"lines+markers",line:{color:"#485765",width:2},
@@ -49,7 +51,7 @@ async function connect() {
   function send(action) {
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({action,count,generation}));
   }
-  chart.on("plotly_buttonclicked", event => send(event.button.label.toLowerCase()));
+  chart.on("plotly_buttonclicked", event => send(event.button.name || event.button.label.toLowerCase()));
   socket.onopen = () => send("read");
   let rendering = Promise.resolve();
   async function update(message) {
@@ -86,6 +88,8 @@ class ForcePlotter:
         self.rows = []
         self.origin = None
         self.reset_time = 0.0
+        self.last_force = None
+        self.force_offset = 0.0
         self.ready = asyncio.Event()
         self.closed = asyncio.Event()
         self.status = "Waiting for measurements"
@@ -96,8 +100,9 @@ class ForcePlotter:
             return
         if self.origin is None:
             self.origin = reading.monotonic_time
+        self.last_force = force
         self.rows.append((reading.timestamp, reading.monotonic_time - self.origin,
-                          reading.adc, reading.voltage, force))
+                          reading.adc, reading.voltage, force - self.force_offset))
         self.status = "Acquiring"
 
     def reset(self):
@@ -160,6 +165,15 @@ class ForcePlotter:
                 elif action == "reset":
                     self.reset()
                     reply["generation"] = self.generation
+                elif action == "tare":
+                    if self.last_force is None:
+                        reply["status"] = "Aguardando a primeira leitura para zerar a força."
+                    else:
+                        self.force_offset = self.last_force
+                        reply["status"] = "Referência de força zerada."
+                elif action == "cancel_tare":
+                    self.force_offset = 0.0
+                    reply["status"] = "Tara cancelada. Referência original restaurada."
                 elif action == "save":
                     try:
                         reply["status"] = await asyncio.to_thread(self.save, self.rows[:count] if current else [])
