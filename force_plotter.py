@@ -12,30 +12,30 @@ from esp32_monitor import VoltageReading
 
 
 PAGE = """<!doctype html>
-<html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Força (N) x tempo (s)</title>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Force vs. Time</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f4f5f6;color:#505761;font:15px system-ui,sans-serif}
 main{max-width:1280px;margin:5vh auto;padding:0 3vw}
 section{background:white;border:1px solid #d9dde1;border-radius:14px;overflow:hidden}
 #chart{height:72vh;min-height:420px}footer{border-top:1px solid #e0e3e5;padding:16px 22px}
 </style>
-<main><section><div id="chart"></div><footer role="status">Connecting to ESP32…</footer></section></main>
+<main><section><div id="chart"></div><footer role="status">Connecting to the measurement stream…</footer></section></main>
 <script src="./plotly.js"></script><script>
 const chart = document.querySelector("#chart");
 const statusLine = document.querySelector("footer");
 const axis = {gridcolor:"#e4e7ea", zerolinecolor:"#bec4ca", automargin:true};
 const layout = {
-  title:{text:"Força (N) x tempo (s)", x:0.065, xanchor:"left"},
+  title:{text:"Force vs. Time", x:0.065, xanchor:"left"},
   paper_bgcolor:"white", plot_bgcolor:"white", font:{family:"Arial, sans-serif",color:"#505761"},
   margin:{l:75,r:28,t:130,b:65}, showlegend:false,
-  xaxis:{...axis,title:{text:"Tempo (s)"},rangemode:"tozero"},
-  yaxis:{...axis,title:{text:"Força (N)"}},
+  xaxis:{...axis,title:{text:"Time (s)"},rangemode:"tozero"},
+  yaxis:{...axis,title:{text:"Force (N)"}},
   updatemenus:[{type:"buttons",direction:"right",x:0,y:1.04,xanchor:"left",yanchor:"bottom",
     showactive:false,bgcolor:"white",bordercolor:"#cbd0d5",buttons:[
-      {label:"Save",method:"skip"},{label:"Reset",method:"skip"},
-      {label:"Zerar força",name:"tare",method:"skip"},
-      {label:"Cancelar tara",name:"cancel_tare",method:"skip"}]}]
+      {label:"Save to Excel",name:"save",method:"skip"},{label:"Clear Plot",name:"reset",method:"skip"},
+      {label:"Zero Force",name:"tare",method:"skip"},
+      {label:"Restore Original Zero",name:"cancel_tare",method:"skip"}]}]
 };
 function trace() {
   return {x:[],y:[],type:"scatter",mode:"lines+markers",line:{color:"#485765",width:2},
@@ -67,14 +67,14 @@ async function connect() {
         yaxis:{...layout.yaxis,autorange:true}});
       generation = message.generation;
       count = 0;
-      notice = "Test reset";
+      notice = "Plot cleared.";
     } else {
       notice = message.status;
       statusLine.textContent = notice;
     }
   }
   socket.onmessage = event => {rendering = rendering.then(() => update(JSON.parse(event.data)));};
-  socket.onclose = () => {clearTimeout(polling);statusLine.textContent = "Monitor disconnected";};
+  socket.onclose = () => {clearTimeout(polling);statusLine.textContent = "Measurement stream disconnected.";};
   window.addEventListener("pagehide",() => socket.close());
 }
 connect();
@@ -92,7 +92,7 @@ class ForcePlotter:
         self.force_offset = 0.0
         self.ready = asyncio.Event()
         self.closed = asyncio.Event()
-        self.status = "Waiting for measurements"
+        self.status = "Waiting for measurements…"
         self.prefix = "/" + token_urlsafe(18)
 
     def plot(self, reading: VoltageReading, force: float):
@@ -103,7 +103,7 @@ class ForcePlotter:
         self.last_force = force
         self.rows.append((reading.timestamp, reading.monotonic_time - self.origin,
                           reading.adc, reading.voltage, force - self.force_offset))
-        self.status = "Acquiring"
+        self.status = "Recording measurements"
 
     def reset(self):
         self.generation += 1
@@ -113,7 +113,7 @@ class ForcePlotter:
 
     def save(self, rows):
         if not rows:
-            return "No plotted samples to save"
+            return "There are no plotted samples to save."
         self.output_directory.mkdir(parents=True, exist_ok=True)
         start, end = (row[0].strftime("%d_%H%M%S_%y") for row in (rows[0], rows[-1]))
         stem = f"test_{start}_{end}"
@@ -140,7 +140,7 @@ class ForcePlotter:
         except BaseException:
             path.unlink(missing_ok=True)
             raise
-        return f"Saved {path}"
+        return f"Excel file saved to {path}"
 
     async def _stream(self, request):
         if self.ready.is_set() or request.headers.get("Origin") != self.address:
@@ -167,18 +167,18 @@ class ForcePlotter:
                     reply["generation"] = self.generation
                 elif action == "tare":
                     if self.last_force is None:
-                        reply["status"] = "Aguardando a primeira leitura para zerar a força."
+                        reply["status"] = "Wait for the first reading before zeroing the force."
                     else:
                         self.force_offset = self.last_force
-                        reply["status"] = "Referência de força zerada."
+                        reply["status"] = "Current force reading set as zero."
                 elif action == "cancel_tare":
                     self.force_offset = 0.0
-                    reply["status"] = "Tara cancelada. Referência original restaurada."
+                    reply["status"] = "Original force zero restored."
                 elif action == "save":
                     try:
                         reply["status"] = await asyncio.to_thread(self.save, self.rows[:count] if current else [])
                     except OSError as error:
-                        reply["status"] = f"Save failed: {error}"
+                        reply["status"] = f"Could not save the Excel file: {error}"
                 await socket.send_json(reply)
         finally:
             self.closed.set()
