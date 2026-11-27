@@ -5,7 +5,6 @@ from pathlib import Path
 from serial import SerialException
 
 from esp32_monitor import ESP32Monitor
-from dummy_esp32_monitor import dummy_ESP32Monitor
 from force_conversion import ForceConverter
 from force_plotter import ForcePlotter
 
