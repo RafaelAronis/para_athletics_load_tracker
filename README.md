@@ -4,13 +4,18 @@ Real-time force and bar deflection telemetry system using ESP32 and strain gauge
 
 > Developed by Rafael Aronis.
 
-## Run the tracker
+## Download for Windows
 
-```bash
-python main.py
-```
+[**Download Para Athletics Load Tracker v0.1.0 for Windows (x64)**](https://github.com/RafaelAronis/para_athletics_load_tracker/releases/download/v0.1.0/ParaAthleticsLoadTracker-v0.1.0-windows-x64.exe)
 
-Connect the ESP32 by USB. In the browser, select its **Serial port** and click **Connect** to start recording. If you plug in the ESP32 after opening the page, click **Refresh ports** to update the list.
+This [preview release](https://github.com/RafaelAronis/para_athletics_load_tracker/releases/tag/v0.1.0) runs without a Python installation.
+
+## Quick Start
+
+1. If you are setting up your own ESP32, upload the [Arduino firmware](strain_gauge_esp32/strain_gauge_esp32.ino) and follow the [hardware setup](#hardware-setup).
+2. Connect the ESP32 over USB and open the downloaded executable. The graph opens in your browser.
+3. Select the ESP32 under **Serial port** and click **Connect**. If the port is missing, click **Refresh ports**.
+4. Click **Save to Excel** to export the plotted measurements. The app saves them in the `measurements/` folder and shows the path.
 
 Click **Disconnect** to release the port. You can still save the plotted measurements to Excel. Use **Clear Plot** before starting a separate recording. Close the browser tab to end the session.
 
@@ -68,3 +73,14 @@ For example, a **10 kΩ resistor** with a **100 nF ceramic capacitor** gives a c
 4. Wire the two gauges into adjacent arms of the Wheatstone half bridge. The 120 Ω precision resistor and the trimmer complete the other branch. Connect the two bridge midpoints to the INA333 differential inputs.
 
 [ Watch the Tutorial: Strain Gage Installation Procedure](https://www.youtube.com/watch?v=tTax9pEO8CQ).
+
+## Run from Source
+
+From the repository root, install the Python dependencies and launch the tracker.
+
+```bash
+python -m pip install -r requirements.txt
+python main.py
+```
+
+Then follow the serial connection and export steps in [Quick Start](#quick-start).
