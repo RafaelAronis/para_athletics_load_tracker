@@ -84,3 +84,8 @@ python main.py
 ```
 
 Then follow the serial connection and export steps in [Quick Start](#quick-start).
+
+
+## Terms of Use.
+
+Copyright © 2026 Rafael Aronis.
