@@ -2,7 +2,7 @@
 
 Real-time force and bar deflection telemetry system using ESP32 and strain gauges for Paralympic shot put biomechanics analysis.
 
-Developed by Rafael Aronis.
+> Developed by Rafael Aronis.
 
 ## Run the tracker
 
@@ -13,3 +13,41 @@ python main.py
 Connect the ESP32 by USB. In the browser, select its **Serial port** and click **Connect** to start recording. If you plug in the ESP32 after opening the page, click **Refresh ports** to update the list.
 
 Click **Disconnect** to release the port. You can still save the plotted measurements to Excel. Use **Clear Plot** before starting a separate recording. Close the browser tab to end the session.
+
+## Hardware Setup
+
+![Breadboard wiring diagram showing the sensors, INA333, LM358, power supplies, and VOUT](docs/images/circuit-wiring.png)
+
+### Components
+
+| Qty. | Component | Specification |
+| ---: | --- | --- |
+| 1 | ESP32 development board | GPIO34 available for analog input |
+| 2 | Strain gauges | 120 Ω nominal each |
+| 1 | Trimmer potentiometer | 200 Ω or higher |
+| 1 | Precision resistor | 120 Ω |
+| 1 | Instrumentation amplifier module | WCMCU-333 with INA333 |
+| 1 | Dual operational amplifier | LM358 |
+| 1 | Filter resistor | Choose the resistance for the desired cutoff frequency |
+| 1 | Ceramic filter capacitor | Choose the capacitance for the desired cutoff frequency |
+| 1 | Breadboard | With upper and lower power rails |
+| — | Jumper wires and power supplies | Regulated 5 V and 3.3 V supplies, plus a USB cable for the ESP32 |
+
+### Wiring
+
+1. Connect the **5 V supply** to the upper positive rail and the **3.3 V supply** to the lower positive rail, as shown in the diagram.
+2. Connect both supply negatives, both breadboard ground rails, and an ESP32 **GND** pin together.
+3. Power the ESP32 over USB. With **VOUT** still disconnected from the ESP32, check its voltage relative to the common ground across the expected load range. 
+4. Connect the circuit’s **VOUT** to **D34 (GPIO34)** on the ESP32.
+
+### RC Low-Pass Filter
+
+The filter’s cutoff frequency is:
+
+$$
+f_c = \frac{1}{2\pi RC}
+$$
+
+Use resistance $R$ in ohms and capacitance $C$ in farads to get $f_c$ in hertz. To choose a resistor for a given capacitor and cutoff, use $R = 1/(2\pi f_c C)$.
+
+For example, a **10 kΩ resistor** with a **100 nF ceramic capacitor** gives a cutoff of approximately **159 Hz**. Connect the resistor in series with the signal and the capacitor from **VOUT** to the common ground.
