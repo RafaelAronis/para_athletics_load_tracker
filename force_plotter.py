@@ -16,7 +16,8 @@ from force_conversion import ForceConverter
 
 PAGE = """<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Force vs. Time</title>
+<title>Para Athletics Load Tracker</title>
+<link rel="icon" type="image/png" href="./favicon.png">
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f4f5f6;color:#505761;font:15px system-ui,sans-serif}
 main{max-width:1280px;margin:5vh auto;padding:0 3vw}
@@ -327,6 +328,7 @@ class ForcePlotter:
         return socket
 
     async def __aenter__(self):
+        
         script = get_plotlyjs()
 
         async def page(request):
@@ -338,6 +340,11 @@ class ForcePlotter:
         app = web.Application()
         app.add_routes([web.get(self.prefix + "/", page), web.get(self.prefix + "/plotly.js", javascript),
                         web.get(self.prefix + "/stream", self._stream)])
+        logo_path = Path(__file__).resolve().parent / "docs" / "images" / "logo.png"
+        async def favicon(request):
+            return web.FileResponse(logo_path)
+
+        app.router.add_get(self.prefix + "/favicon.png", favicon)
         self.runner = web.AppRunner(app)
         await self.runner.setup()
         await web.TCPSite(self.runner, "127.0.0.1", 0).start()
