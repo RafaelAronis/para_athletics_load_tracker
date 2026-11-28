@@ -90,4 +90,4 @@ Then follow the serial connection and export steps in [Quick Start](#quick-start
 
 Copyright © 2026 Rafael Aronis.
 
-This software may be downloaded and run for non-commercial testing and evaluation only. Commercial use, sale, and redistribution require prior written permission from Rafael Aronis.
+Available for non-commercial testing and evaluation only. See the [full terms](LICENSE).
