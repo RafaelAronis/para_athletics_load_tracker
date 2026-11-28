@@ -2,6 +2,8 @@
 
 Real-time force and bar deflection telemetry system using ESP32 and strain gauges for Paralympic shot put biomechanics analysis.
 
+Developed by Rafael Aronis.
+
 ## Run the tracker
 
 ```bash
