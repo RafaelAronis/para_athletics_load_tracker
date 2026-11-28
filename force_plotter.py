@@ -8,7 +8,10 @@ from aiohttp import WSMsgType, web
 from openpyxl import Workbook
 from plotly.offline import get_plotlyjs
 
-from esp32_monitor import VoltageReading
+from serial.tools import list_ports
+
+from esp32_monitor import ESP32Monitor, VoltageReading
+from force_conversion import ForceConverter
 
 
 PAGE = """<!doctype html>
@@ -19,11 +22,30 @@ PAGE = """<!doctype html>
 main{max-width:1280px;margin:5vh auto;padding:0 3vw}
 section{background:white;border:1px solid #d9dde1;border-radius:14px;overflow:hidden}
 #chart{height:72vh;min-height:420px}footer{border-top:1px solid #e0e3e5;padding:16px 22px}
+.serial-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:16px 22px;
+  border-bottom:1px solid #e0e3e5;background:#fafbfc}
+.serial-controls label{font-weight:600}
+.serial-controls select,.serial-controls button{font:inherit;color:inherit;background:white;
+  border:1px solid #cbd0d5;border-radius:6px;padding:7px 10px}
+.serial-controls select{min-width:min(240px,100%);max-width:100%}
+.serial-controls button{cursor:pointer}
+.serial-controls button:disabled,.serial-controls select:disabled{opacity:.6;cursor:default}
+#connect-port:not(:disabled){background:#485765;color:white;border-color:#485765}
 </style>
-<main><section><div id="chart"></div><footer role="status">Connecting to the measurement stream…</footer></section></main>
+<main><section>
+<div class="serial-controls" role="group" aria-label="ESP32 connection">
+  <label for="serial-port">Serial port</label>
+  <select id="serial-port" disabled><option value="">Looking for ports…</option></select>
+  <button id="refresh-ports" type="button" disabled>Refresh ports</button>
+  <button id="connect-port" type="button" disabled>Connect</button>
+</div>
+<div id="chart"></div><footer role="status">Connecting to the measurement stream…</footer></section></main>
 <script src="./plotly.js"></script><script>
 const chart = document.querySelector("#chart");
 const statusLine = document.querySelector("footer");
+const portSelect = document.querySelector("#serial-port");
+const refreshPorts = document.querySelector("#refresh-ports");
+const connectPort = document.querySelector("#connect-port");
 const axis = {gridcolor:"#e4e7ea", zerolinecolor:"#bec4ca", automargin:true};
 const layout = {
   title:{text:"Force vs. Time", x:0.065, xanchor:"left"},
@@ -48,20 +70,62 @@ async function connect() {
   let generation = 0;
   let notice = "";
   let polling;
-  function send(action) {
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({action,count,generation}));
+  let activePort = null;
+  let pending = false;
+  let online = false;
+  function updateControls() {
+    refreshPorts.disabled = !online || pending;
+    portSelect.disabled = !online || pending || Boolean(activePort) || portSelect.options.length < 2;
+    connectPort.disabled = !online || pending || (!activePort && !portSelect.value);
+    connectPort.textContent = activePort ? "Disconnect" : "Connect";
   }
+  function send(action, details = {}) {
+    if (socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({action,count,generation,...details}));
+    }
+  }
+  function serialAction(action, details) {
+    pending = true;
+    notice = "";
+    updateControls();
+    send(action, details);
+  }
+  function showPorts(ports) {
+    const selected = activePort || portSelect.value;
+    portSelect.replaceChildren(new Option(ports.length ? "Select a serial port" : "No serial ports found", ""));
+    for (const {device, description} of ports) {
+      portSelect.add(new Option(description ? device + " — " + description : device, device));
+    }
+    if (ports.some(port => port.device === selected)) portSelect.value = selected;
+    else if (ports.length === 1) portSelect.value = ports[0].device;
+  }
+  refreshPorts.onclick = () => serialAction("ports");
+  portSelect.onchange = updateControls;
+  connectPort.onclick = () => activePort ? serialAction("disconnect_port")
+    : serialAction("connect_port", {port:portSelect.value});
   chart.on("plotly_buttonclicked", event => send(event.button.name || event.button.label.toLowerCase()));
-  socket.onopen = () => send("read");
+  socket.onopen = () => {
+    online = true;
+    serialAction("ports");
+    send("read");
+  };
   let rendering = Promise.resolve();
   async function update(message) {
     if (message.action === "read") {
+      activePort = message.port;
+      updateControls();
       if (message.x.length) {
         await Plotly.extendTraces(chart,{x:[message.x],y:[message.y]},[0]);
         count += message.x.length;
       }
       statusLine.textContent = [message.status, count + " samples", notice].filter(Boolean).join(" · ");
       polling = setTimeout(() => send("read"),100);
+    } else if (["ports","connect_port","disconnect_port"].includes(message.action)) {
+      activePort = message.port;
+      if (message.ports) showPorts(message.ports);
+      pending = false;
+      updateControls();
+      statusLine.textContent = message.status;
     } else if (message.action === "reset") {
       await Plotly.react(chart,[trace()],{...layout,xaxis:{...layout.xaxis,autorange:true},
         yaxis:{...layout.yaxis,autorange:true}});
@@ -74,7 +138,7 @@ async function connect() {
     }
   }
   socket.onmessage = event => {rendering = rendering.then(() => update(JSON.parse(event.data)));};
-  socket.onclose = () => {clearTimeout(polling);statusLine.textContent = "Measurement stream disconnected.";};
+  socket.onclose = () => {clearTimeout(polling);online = false;updateControls();statusLine.textContent = "Measurement stream disconnected.";};
   window.addEventListener("pagehide",() => socket.close());
 }
 connect();
@@ -82,8 +146,12 @@ connect();
 
 
 class ForcePlotter:
-    def __init__(self, output_directory: Path):
+    def __init__(self, output_directory: Path, converter: ForceConverter):
         self.output_directory = output_directory.resolve()
+        self.converter = converter
+        self.port = None
+        self.acquisition = None
+        self.stop_acquisition = asyncio.Event()
         self.generation = 0
         self.rows = []
         self.origin = None
@@ -92,7 +160,7 @@ class ForcePlotter:
         self.force_offset = 0.0
         self.ready = asyncio.Event()
         self.closed = asyncio.Event()
-        self.status = "Waiting for measurements…"
+        self.status = "Select a serial port and click Connect."
         self.prefix = "/" + token_urlsafe(18)
 
     def plot(self, reading: VoltageReading, force: float):
@@ -103,7 +171,7 @@ class ForcePlotter:
         self.last_force = force
         self.rows.append((reading.timestamp, reading.monotonic_time - self.origin,
                           reading.adc, reading.voltage, force - self.force_offset))
-        self.status = "Recording measurements"
+        self.status = f"Recording measurements on {self.port}."
 
     def reset(self):
         self.generation += 1
@@ -142,6 +210,75 @@ class ForcePlotter:
             raise
         return f"Excel file saved to {path}"
 
+    async def _acquire(self, monitor):
+        try:
+            while not self.stop_acquisition.is_set():
+                reading = await asyncio.to_thread(monitor.read)
+                if reading is not None and not self.stop_acquisition.is_set():
+                    self.plot(reading, self.converter.to_newtons(reading.voltage))
+        except OSError as error:
+            self.status = f"Connection to {monitor.port} lost. Check the USB cable and refresh ports. {error}"
+        finally:
+            try:
+                await asyncio.to_thread(monitor.close)
+            except OSError as error:
+                self.status = f"Could not close {monitor.port}: {error}"
+            finally:
+                self.port = None
+
+    async def _disconnect(self):
+        if self.acquisition is not None:
+            self.stop_acquisition.set()
+            await self.acquisition
+            self.acquisition = None
+
+    async def _serial_command(self, action, selected):
+        if action == "disconnect_port":
+            port = self.port
+            await self._disconnect()
+            if port and not self.status.startswith("Could not close"):
+                self.status = f"Disconnected from {port}."
+            return {"port": self.port, "status": self.status}
+
+        try:
+            ports = [
+                {"device": info.device, "description": info.description if info.description != "n/a" else ""}
+                for info in sorted(await asyncio.to_thread(list_ports.comports))
+            ]
+        except OSError as error:
+            self.status = f"Could not list serial ports. Try Refresh ports. {error}"
+            return {"port": self.port, "status": self.status}
+
+        if action == "ports":
+            if self.port is None:
+                self.status = ("Select a serial port and click Connect." if ports else
+                               "No serial ports found. Plug in the ESP32 and click Refresh ports.")
+            return {"ports": ports, "port": self.port, "status": self.status}
+
+        if self.port is not None:
+            return {"port": self.port, "status": self.status}
+        if not any(selected == info["device"] for info in ports):
+            self.status = "That port is no longer available. Select a port or click Refresh ports."
+            return {"ports": ports, "port": None, "status": self.status}
+
+        await self._disconnect()
+        monitor = ESP32Monitor(selected)
+        try:
+            await asyncio.to_thread(monitor.start)
+        except OSError as error:
+            try:
+                await asyncio.to_thread(monitor.close)
+            except OSError:
+                pass
+            self.status = f"Could not open {selected}. Check the USB cable and close other apps using the port. {error}"
+        else:
+            self.last_force = None
+            self.port = selected
+            self.status = f"Connected to {selected}. Waiting for measurements…"
+            self.stop_acquisition.clear()
+            self.acquisition = asyncio.create_task(self._acquire(monitor))
+        return {"port": self.port, "status": self.status}
+
     async def _stream(self, request):
         if self.ready.is_set() or request.headers.get("Origin") != self.address:
             raise web.HTTPForbidden()
@@ -161,7 +298,9 @@ class ForcePlotter:
                     if not current:
                         count = 0
                     batch = self.rows[count:count + 2000]
-                    reply.update(x=[row[1] for row in batch], y=[row[4] for row in batch], status=self.status)
+                    reply.update(x=[row[1] for row in batch], y=[row[4] for row in batch], status=self.status, port=self.port)
+                elif action in {"ports", "connect_port", "disconnect_port"}:
+                    reply.update(await self._serial_command(action, command.get("port")))
                 elif action == "reset":
                     self.reset()
                     reply["generation"] = self.generation
@@ -181,7 +320,10 @@ class ForcePlotter:
                         reply["status"] = f"Could not save the Excel file: {error}"
                 await socket.send_json(reply)
         finally:
-            self.closed.set()
+            try:
+                await self._disconnect()
+            finally:
+                self.closed.set()
         return socket
 
     async def __aenter__(self):
