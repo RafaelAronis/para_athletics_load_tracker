@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/logo.png" alt="Para Athletics Load Tracker logo" width="96">
+</p>
+
 # Para Athletics Load Tracker
 
 Real-time force and bar deflection telemetry system using ESP32 and strain gauges for Paralympic shot put biomechanics analysis.
