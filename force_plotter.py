@@ -183,7 +183,7 @@ class ForcePlotter:
         if not rows:
             return "There are no plotted samples to save."
         self.output_directory.mkdir(parents=True, exist_ok=True)
-        start, end = (row[0].strftime("%d_%H%M%S_%y") for row in (rows[0], rows[-1]))
+        start, end = (row[0].strftime("%m-%d-%Y_%H%M%S") for row in (rows[0], rows[-1]))
         stem = f"test_{start}_{end}"
         book = Workbook(write_only=True)
         sheet = book.create_sheet("Measurements")
