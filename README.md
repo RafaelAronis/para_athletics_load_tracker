@@ -14,6 +14,14 @@ Connect the ESP32 by USB. In the browser, select its **Serial port** and click *
 
 Click **Disconnect** to release the port. You can still save the plotted measurements to Excel. Use **Clear Plot** before starting a separate recording. Close the browser tab to end the session.
 
+### Example Measurement
+
+After you click **Connect**, the graph updates as the ESP32 sends new readings. The horizontal axis shows elapsed time in seconds, and the vertical axis shows the measured force in newtons.
+
+![Force vs. Time graph in Para Athletics Load Tracker](docs/images/force-vs-time.png)
+
+*Example recording showing how the measured force changes over time.*
+
 ## Hardware Setup
 
 ![Breadboard wiring diagram showing the sensors, INA333, LM358, power supplies, and VOUT](docs/images/circuit-wiring.png)
@@ -51,3 +59,12 @@ $$
 Use resistance $R$ in ohms and capacitance $C$ in farads to get $f_c$ in hertz. To choose a resistor for a given capacitor and cutoff, use $R = 1/(2\pi f_c C)$.
 
 For example, a **10 kΩ resistor** with a **100 nF ceramic capacitor** gives a cutoff of approximately **159 Hz**. Connect the resistor in series with the signal and the capacitor from **VOUT** to the common ground.
+
+### Bonding the Strain Gauges for a Half Bridge
+
+1. Mark the same position along the bar on two opposite faces in the plane of bending. Under the intended load, one face should be in tension and the other in compression.
+2. Prepare and clean both bonding areas according to the strain gauge and adhesive manufacturer's instructions.
+3. Bond one 120 Ω strain gauge to each face, with both sensing grids aligned with the length of the bar. Follow the adhesive instructions for application pressure and cure time.
+4. Wire the two gauges into adjacent arms of the Wheatstone half bridge. The 120 Ω precision resistor and the trimmer complete the other branch. Connect the two bridge midpoints to the INA333 differential inputs.
+
+[ Watch the Tutorial: Strain Gage Installation Procedure](https://www.youtube.com/watch?v=tTax9pEO8CQ).
