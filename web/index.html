@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Para Athletics Load Tracker</title>
+  <link rel="icon" href="./favicon.png" type="image/png">
+  <link rel="stylesheet" href="./assets/style.css">
+</head>
+<body>
+<main>
+  <header><h1>Para Athletics Load Tracker</h1><span>Rafael Aronis</span></header>
+  <section class="workspace">
+    <div class="controls">
+      <label for="serial-port">Serial port</label>
+      <select id="serial-port" disabled><option value="">Select a port</option></select>
+      <button id="refresh-ports" disabled>Refresh ports</button>
+      <button id="connect-port" class="primary" disabled>Connect</button>
+    </div>
+    <div class="controls">
+      <form id="height-form">
+        <label for="grip-height">Grip height (cm)</label>
+        <input id="grip-height" type="number" min="0.1" max="10000" step="any" required disabled>
+        <button id="save-height" disabled>Save</button>
+      </form>
+      <form id="cutoff-form">
+        <label for="cutoff-hz">Filter cutoff (Hz)</label>
+        <input id="cutoff-hz" type="number" min="0.1" max="49.9" step="any" required disabled>
+        <button id="save-cutoff" disabled>Save</button>
+      </form>
+      <button id="open-calibration" disabled>Calibrate Force</button>
+    </div>
+    <p class="hint">Measure grip height from the strain-gauge level to the centre of the hand, along the bar.</p>
+    <div class="readings">
+      <strong id="force-reading">— N</strong>
+      <span id="adc-reading">ADC —</span>
+      <span id="calibration-status">Waiting for configuration</span>
+    </div>
+    <div class="controls plots" role="group" aria-label="Signals to plot">
+      <strong>Plot</strong>
+      <label><input type="checkbox" value="force" checked>Force (N)</label>
+      <label><input type="checkbox" value="adc">ADC count</label>
+      <label><input type="checkbox" value="voltage">Voltage (V)</label>
+      <label><input type="checkbox" value="filtered_voltage">Filtered voltage (V)</label>
+    </div>
+    <div class="controls chart-actions">
+      <button id="export" disabled>Save to Excel</button>
+      <button id="clear" disabled>Clear Plot</button>
+      <button id="live-view" disabled>Live</button>
+      <button id="history-view" disabled>Full recording</button>
+      <span id="view-label">Live · latest 6,000 samples</span>
+    </div>
+    <div id="chart"></div>
+    <footer><span id="status" role="status">Connecting to the app…</span><span id="sample-count">0 samples</span></footer>
+  </section>
+</main>
+<dialog id="calibration-dialog" aria-labelledby="calibration-title">
+  <div class="dialog-header"><h2 id="calibration-title">Calibrate Force</h2><button id="close-calibration" aria-label="Close calibration">×</button></div>
+  <section class="calibration-card">
+    <h3>1. Capture zero</h3>
+    <p>Remove applied forces. Leave the mounting fixture in place, then wait for a stable reading.</p>
+    <div class="inline"><button id="capture-zero">Capture Zero</button><output id="zero-value">Zero ADC —</output></div>
+  </section>
+  <section class="calibration-card">
+    <h3>2. Add known loads</h3>
+    <p>Click Edit, apply a known force and enter its height and force. Hold steady, then click Save to capture the ADC.</p>
+    <p class="hint">Height is measured from the strain-gauge level. Apply force perpendicular to the bar in the measured direction. Use a negative force for the opposite direction.</p>
+    <div class="table-scroll">
+      <table id="calibration-table">
+        <thead><tr><th scope="col">Point</th><th scope="col">Height (cm)</th><th scope="col">Force (N)</th><th scope="col">ADC</th><th scope="col">Action</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p class="hint">ADC is the one-second mean of the filtered ADC. Saved values return when the app opens.</p>
+    <p id="capture-status" role="status"></p>
+  </section>
+  <section class="calibration-card">
+    <h3>3. Calibration equation</h3>
+    <div class="equation">F(ADC, h) = (ADC − ADC₀) / (k<sub>M</sub> × h / 100)</div>
+    <p>F is in newtons and h is the grip height in centimetres. ADC is the filtered reading.</p>
+    <div class="equation small">Mᵢ = Fᵢ × hᵢ / 100<br>k<sub>M</sub> = Σ[Mᵢ × (ADCᵢ − ADC₀,ᵢ)] / ΣMᵢ²</div>
+    <dl id="parameters"><dt>Zero ADC</dt><dd id="parameter-zero">—</dd><dt>k<sub>M</sub> (ADC / N·m)</dt><dd id="parameter-k">—</dd><dt>Fit RMSE (N)</dt><dd id="parameter-rmse">—</dd><dt>Maximum fit error (N)</dt><dd id="parameter-error">—</dd></dl>
+    <p id="formula-status">Save all three points to calculate the relation.</p>
+    <p class="hint">Each point retains the zero used when it was captured. Capturing a new zero updates the baseline for subsequent measurements.</p>
+    <details>
+      <summary>Check with another known force</summary>
+      <form id="check-form">
+        <label for="check-height">Height (cm)</label><input id="check-height" type="number" min="0.1" max="10000" step="any" required>
+        <label for="check-force">Force (N)</label><input id="check-force" type="number" step="any" required>
+        <button id="check-load">Check Load</button>
+      </form>
+      <output id="check-result"></output>
+    </details>
+  </section>
+  <p id="calibration-message" role="status"></p>
+</dialog>
+<script src="./plotly.js"></script>
+<script src="./assets/app.js"></script>
+</body>
+</html>

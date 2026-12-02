@@ -1,24 +1,18 @@
 import asyncio
-from pathlib import Path
 
-from force_conversion import ForceConverter
+from calibration_settings import application_directory
 from force_plotter import ForcePlotter
 
 
-CALIBRATION_ZERO_VOLTAGE = 0.560
-REFERENCE_VOLTAGE = 10.0
-REFERENCE_FORCE = 10.0
-
-
-async def run_test():
-    converter = ForceConverter(CALIBRATION_ZERO_VOLTAGE, REFERENCE_VOLTAGE, REFERENCE_FORCE)
-    async with ForcePlotter(Path("measurements"), converter) as plotter:
+async def run():
+    directory = application_directory()
+    async with ForcePlotter(directory / "measurements", directory / "config.json") as plotter:
         await plotter.closed.wait()
 
 
 def main():
     try:
-        asyncio.run(run_test())
+        asyncio.run(run())
     except (ValueError, OSError) as error:
         raise SystemExit(str(error)) from error
     except KeyboardInterrupt:

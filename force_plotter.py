@@ -1,359 +1,160 @@
 import asyncio
 import time
 import webbrowser
+from collections import defaultdict, deque
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from secrets import token_urlsafe
+from statistics import mean, pstdev
 
+import numpy as np
 from aiohttp import WSMsgType, web
-from openpyxl import Workbook
 from plotly.offline import get_plotlyjs
 from scipy.signal import butter, sosfilt, sosfilt_zi
-
 from serial.tools import list_ports
 
-from esp32_monitor import ESP32Monitor, VoltageReading
-from force_conversion import ForceConverter
-
-
-SAMPLE_RATE_HZ = 100.0
-DEFAULT_CUTOFF_HZ = 5.0
-MIN_CUTOFF_HZ = 0.1
-MAX_CUTOFF_HZ = SAMPLE_RATE_HZ / 2 - 0.1
-
-
-PAGE = """<!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Para Athletics Load Tracker</title>
-<link rel="icon" type="image/png" href="./favicon.png">
-<style>
-*{box-sizing:border-box}body{margin:0;background:#f4f5f6;color:#505761;font:15px system-ui,sans-serif}
-main{max-width:1280px;margin:5vh auto;padding:0 3vw}
-section{background:white;border:1px solid #d9dde1;border-radius:14px;overflow:hidden}
-#chart{height:72vh;min-height:420px}footer{border-top:1px solid #e0e3e5;padding:16px 22px}
-.serial-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:16px 22px;
-  border-bottom:1px solid #e0e3e5;background:#fafbfc}
-.serial-controls label{font-weight:600}
-.plot-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding:12px 22px}
-.plot-controls label{display:inline-flex;align-items:center;gap:5px;cursor:pointer}
-.filter-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:0 22px 10px}
-.filter-controls label{font-weight:600}
-.filter-controls input{width:90px}
-.filter-controls input,.filter-controls button,.serial-controls select,.serial-controls button{font:inherit;color:inherit;background:white;
-  border:1px solid #cbd0d5;border-radius:6px;padding:7px 10px}
-.serial-controls select{min-width:min(240px,100%);max-width:100%}
-.filter-controls button,.serial-controls button{cursor:pointer}
-.filter-controls button:disabled,.serial-controls button:disabled,.serial-controls select:disabled{opacity:.6;cursor:default}
-#connect-port:not(:disabled){background:#485765;color:white;border-color:#485765}
-</style>
-<main><section>
-<div class="serial-controls" role="group" aria-label="ESP32 connection">
-  <label for="serial-port">Serial port</label>
-  <select id="serial-port" disabled><option value="">Looking for ports…</option></select>
-  <button id="refresh-ports" type="button" disabled>Refresh ports</button>
-  <button id="connect-port" type="button" disabled>Connect</button>
-</div>
-<div class="plot-controls" role="group" aria-label="Signals to plot">
-  <strong>Plot</strong>
-  <label><input type="checkbox" value="force" checked> Force (N)</label>
-  <label><input type="checkbox" value="adc"> ADC count</label>
-  <label><input type="checkbox" value="voltage"> Voltage (V)</label>
-  <label><input type="checkbox" value="filtered_voltage"> Filtered voltage (V)</label>
-</div>
-<form id="filter-controls" class="filter-controls">
-  <label for="cutoff-hz">Digital filter cutoff (Hz)</label>
-  <input id="cutoff-hz" type="number" min="__MIN_CUTOFF__" max="__MAX_CUTOFF__"
-    step="any" value="__DEFAULT_CUTOFF__" required disabled>
-  <button id="apply-cutoff" type="submit" disabled>Apply</button>
-  <output id="active-cutoff" for="cutoff-hz" aria-live="polite">Active: __DEFAULT_CUTOFF__ Hz</output>
-</form>
-<div id="chart"></div><footer role="status">Connecting to the measurement stream…</footer></section></main>
-<script src="./plotly.js"></script><script>
-const chart = document.querySelector("#chart");
-const statusLine = document.querySelector("footer");
-const portSelect = document.querySelector("#serial-port");
-const refreshPorts = document.querySelector("#refresh-ports");
-const connectPort = document.querySelector("#connect-port");
-const filterForm = document.querySelector("#filter-controls");
-const cutoffInput = document.querySelector("#cutoff-hz");
-const cutoffButton = document.querySelector("#apply-cutoff");
-const activeCutoff = document.querySelector("#active-cutoff");
-const axis = {gridcolor:"#e4e7ea", zerolinecolor:"#bec4ca", automargin:true};
-const signals = [
-  {key:"force", title:"Force (N)", unit:"N", digits:3, color:"#485765"},
-  {key:"adc", title:"ADC count", unit:"", digits:0, color:"#2466a2"},
-  {key:"voltage", title:"Voltage (V)", unit:"V", digits:3, color:"#a14b26"},
-  {key:"filtered_voltage", title:"Filtered voltage (V)", unit:"V", digits:3, color:"#20765e"}
-];
-const signalInputs = [...document.querySelectorAll(".plot-controls input")];
-const layout = {
-  title:{text:"Measurements vs. Time", x:0.065, xanchor:"left"},
-  paper_bgcolor:"white", plot_bgcolor:"white", font:{family:"Arial, sans-serif",color:"#505761"},
-  margin:{l:75,r:28,t:130,b:65}, showlegend:false,
-  xaxis:{...axis,title:{text:"Time (s)"},rangemode:"tozero"},
-  updatemenus:[{type:"buttons",direction:"right",x:0,y:1.04,xanchor:"left",yanchor:"bottom",
-    showactive:false,bgcolor:"white",bordercolor:"#cbd0d5",buttons:[
-      {label:"Save to Excel",name:"save",method:"skip"},{label:"Clear Plot",name:"reset",method:"skip"},
-      {label:"Zero Force",name:"tare",method:"skip"},
-      {label:"Restore Original Zero",name:"cancel_tare",method:"skip"}]}]
-};
-async function connect() {
-  const samples = {time:[], ...Object.fromEntries(signals.map(({key}) => [key, []]))};
-  const config = {responsive:true,displaylogo:false};
-  let count = 0;
-  let generation = 0;
-  let revision = 0;
-
-  function figure() {
-    const selected = signals.filter((_, index) => signalInputs[index].checked);
-    const gap = 0.04;
-    const height = (1 - gap * (selected.length - 1)) / selected.length;
-    const axes = {};
-    const traces = selected.map(({key, title, unit, digits, color}, index) => {
-      const suffix = index === 0 ? "" : String(index + 1);
-      const bottom = index * (height + gap);
-      axes["yaxis" + suffix] = {...axis, title:{text:title},
-        domain:[bottom, Math.min(1, bottom + height)], uirevision:key + ":" + generation};
-      return {x:samples.time, y:samples[key], type:"scatter", mode:"lines+markers",
-        name:title, yaxis:"y" + suffix, line:{color,width:2}, marker:{size:3},
-        hovertemplate:"%{x:.3f} s · %{y:." + digits + "f}" + (unit ? " " + unit : "") + "<extra></extra>"};
-    });
-    return {traces, layout:{...layout, ...axes, xaxis:{...layout.xaxis},
-      height:Math.max(420, Math.round(window.innerHeight * 0.72), 140 + 130 * selected.length),
-      datarevision:++revision, uirevision:generation}};
-  }
-  function updateSignalControls() {
-    const onlyOne = signalInputs.filter(input => input.checked).length === 1;
-    for (const input of signalInputs) input.disabled = onlyOne && input.checked;
-  }
-  function render() {
-    const next = figure();
-    return Plotly.react(chart, next.traces, next.layout, config);
-  }
-  updateSignalControls();
-  const initial = figure();
-  await Plotly.newPlot(chart, initial.traces, initial.layout, config);
-  const socket = new WebSocket(new URL("./stream",location.href).href.replace(/^http/,"ws"));
-  let notice = "";
-  let polling;
-  let activePort = null;
-  let pending = false;
-  let online = false;
-  let cutoffPending = false;
-  function updateControls() {
-    cutoffInput.disabled = !online || cutoffPending;
-    cutoffButton.disabled = cutoffInput.disabled;
-    refreshPorts.disabled = !online || pending;
-    portSelect.disabled = !online || pending || Boolean(activePort) || portSelect.options.length < 2;
-    connectPort.disabled = !online || pending || (!activePort && !portSelect.value);
-    connectPort.textContent = activePort ? "Disconnect" : "Connect";
-  }
-  function send(action, details = {}) {
-    if (socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({action,count,generation,...details}));
-    }
-  }
-  function serialAction(action, details) {
-    pending = true;
-    notice = "";
-    updateControls();
-    send(action, details);
-  }
-  function showPorts(ports) {
-    const selected = activePort || portSelect.value;
-    portSelect.replaceChildren(new Option(ports.length ? "Select a serial port" : "No serial ports found", ""));
-    for (const {device, description} of ports) {
-      portSelect.add(new Option(description ? device + " — " + description : device, device));
-    }
-    if (ports.some(port => port.device === selected)) portSelect.value = selected;
-    else if (ports.length === 1) portSelect.value = ports[0].device;
-  }
-  refreshPorts.onclick = () => serialAction("ports");
-  portSelect.onchange = updateControls;
-  connectPort.onclick = () => activePort ? serialAction("disconnect_port")
-    : serialAction("connect_port", {port:portSelect.value});
-  filterForm.onsubmit = event => {
-    event.preventDefault();
-    if (!online || cutoffPending || !filterForm.reportValidity()) return;
-    const cutoff = cutoffInput.valueAsNumber;
-    cutoffPending = true;
-    updateControls();
-    send("set_cutoff", {cutoff_hz:cutoff});
-  };
-  chart.on("plotly_buttonclicked", event => send(event.button.name || event.button.label.toLowerCase()));
-  socket.onopen = () => {
-    online = true;
-    serialAction("ports");
-    send("read");
-  };
-  let rendering = Promise.resolve();
-  function enqueue(work) {
-    rendering = rendering.then(work).catch(error => {
-      console.error("Measurement display error", error);
-      statusLine.textContent = "Could not update the chart. " + error.message;
-    });
-  }
-  for (const input of signalInputs) {
-    input.onchange = () => {
-      updateSignalControls();
-      enqueue(render);
-    };
-  }
-  window.addEventListener("resize", () => enqueue(render));
-  async function update(message) {
-    if (message.action === "read") {
-      activePort = message.port;
-      updateControls();
-      try {
-        if (message.x.length) {
-          samples.time.push(...message.x);
-          for (const {key} of signals) samples[key].push(...message.signals[key]);
-          count += message.x.length;
-          await render();
-        }
-        statusLine.textContent = [message.status, count + " samples", notice].filter(Boolean).join(" · ");
-      } finally {
-        if (online) polling = setTimeout(() => send("read"),100);
-      }
-    } else if (["ports","connect_port","disconnect_port"].includes(message.action)) {
-      activePort = message.port;
-      if (message.ports) showPorts(message.ports);
-      pending = false;
-      updateControls();
-      statusLine.textContent = message.status;
-    } else if (message.action === "set_cutoff") {
-      cutoffPending = false;
-      updateControls();
-      activeCutoff.textContent = "Active: " + message.cutoff_hz + " Hz";
-      notice = message.status;
-      statusLine.textContent = notice;
-    } else if (message.action === "reset") {
-      generation = message.generation;
-      count = 0;
-      for (const series of Object.values(samples)) series.length = 0;
-      notice = "Plot cleared.";
-      await render();
-    } else {
-      notice = message.status;
-      statusLine.textContent = notice;
-    }
-  }
-  socket.onmessage = event => enqueue(() => update(JSON.parse(event.data)));
-  socket.onclose = () => {clearTimeout(polling);online = false;updateControls();statusLine.textContent = "Measurement stream disconnected.";};
-  window.addEventListener("pagehide",() => socket.close());
-}
-connect().catch(error => {
-  console.error("Could not start the measurement display", error);
-  statusLine.textContent = "Could not start the chart. " + error.message;
-});
-</script></html>"""
+from calibration_settings import CalibrationSettings, MAX_CUTOFF_HZ, MIN_CUTOFF_HZ, SAMPLE_RATE_HZ
+from esp32_monitor import ESP32Monitor
+from force_conversion import CalibrationPoint, finite_number
+from measurement_store import MeasurementStore
 
 
 class ForcePlotter:
-    def __init__(self, output_directory: Path, converter: ForceConverter):
-        self.output_directory = output_directory.resolve()
-        self.converter = converter
-        self.cutoff_hz = DEFAULT_CUTOFF_HZ
-        self.filter_sos = butter(2, self.cutoff_hz, fs=SAMPLE_RATE_HZ, btype="lowpass", output="sos")
+    def __init__(self, output_directory, config_path):
+        self.output_directory = Path(output_directory)
+        self.config_path = Path(config_path)
+        self.settings, self.status = CalibrationSettings.load(self.config_path)
+        self.converter = self.settings.converter
+        self.store = MeasurementStore()
+        self.pending_rows = []
+        self.flush_lock = asyncio.Lock()
+        self.command_lock = asyncio.Lock()
+        self.recent = deque(maxlen=6000)
+        self.capture_samples = deque(maxlen=200)
+        self.sequence = 0
+        self.count = 0
+        self.generation = 0
+        self.origin = None
+        self.latest = None
         self.port = None
         self.acquisition = None
         self.stop_acquisition = asyncio.Event()
-        self.generation = 0
-        self.rows = []
-        self.origin = None
-        self.reset_time = 0.0
-        self.last_force = None
-        self.force_offset = 0.0
-        self.ready = asyncio.Event()
         self.closed = asyncio.Event()
-        self.status = "Select a serial port and click Connect."
+        self.socket = None
+        self.tasks = set()
+        self.edit_index = None
+        self.edit_started = None
+        self.runner = None
         self.prefix = "/" + token_urlsafe(18)
+        self._configure_filter()
 
-    def plot(self, reading: VoltageReading, force: float, filtered_voltage: float):
-        if reading.monotonic_time < self.reset_time:
-            return
+    def _configure_filter(self):
+        self.filter_sos = butter(2, self.settings.cutoff_hz, fs=SAMPLE_RATE_HZ,
+                                btype="lowpass", output="sos")
+        self.filter_state = None
+        self.capture_ready_at = time.monotonic() + max(1, 0.8 / self.settings.cutoff_hz)
+        self.capture_samples.clear()
+
+    def _live_capture(self):
+        now = time.monotonic()
+        lower_bound = max(now - 1, self.edit_started or 0)
+        samples = [sample for sample in self.capture_samples if sample[0] >= lower_bound]
+        if not samples:
+            return {"adc": None, "std": None, "samples": 0, "ready": False, "reason": "Waiting for readings."}
+        adc_values = [sample[1] for sample in samples]
+        ready = (self.port is not None and now - samples[-1][0] < 0.4
+                 and now >= self.capture_ready_at and len(samples) >= 20
+                 and samples[-1][0] - samples[0][0] >= 0.5)
+        saturated = any(sample[2] in (0, 4095) for sample in samples)
+        deviation = pstdev(adc_values)
+        midpoint = max(1, len(adc_values) // 2)
+        first_half = adc_values[:midpoint]
+        second_half = adc_values[midpoint:] or adc_values
+        drift = abs(mean(first_half) - mean(second_half))
+        within_half_noise = max(pstdev(first_half), pstdev(second_half))
+        stable = drift <= max(1, 3 * within_half_noise)
+        reason = "Ready to save."
+        if not ready:
+            reason = "Hold the force steady while readings settle."
+        elif saturated:
+            reason = "ADC reached its limit. Reduce the load or amplifier gain."
+        elif not stable:
+            reason = "The ADC is drifting. Hold the force steady."
+        return {"adc": mean(adc_values), "std": deviation, "samples": len(samples),
+                "ready": ready and not saturated and stable, "reason": reason}
+
+    def _capture(self):
+        capture = self._live_capture()
+        if not capture["ready"]:
+            raise ValueError(capture["reason"])
+        return capture
+
+    def _commit_settings(self, settings):
+        converter = settings.converter
+        settings.save(self.config_path)
+        self.settings = settings
+        self.converter = converter
+
+    def _record(self, reading):
+        inputs = np.array([[reading.adc, reading.voltage]], dtype=float)
+        if self.filter_state is None:
+            self.filter_state = sosfilt_zi(self.filter_sos)[:, :, None] * inputs[0]
+        values, self.filter_state = sosfilt(self.filter_sos, inputs, axis=0, zi=self.filter_state)
+        adc, voltage = map(float, values[0])
+        force = None
+        height = self.settings.grip_height_cm
+        if self.converter is not None and self.settings.zero_adc is not None and height is not None:
+            force = self.converter.to_newtons(adc, self.settings.zero_adc, height)
         if self.origin is None:
             self.origin = reading.monotonic_time
-        self.last_force = force
-        self.rows.append((reading.timestamp, reading.monotonic_time - self.origin,
-                          reading.adc, reading.voltage, force - self.force_offset, filtered_voltage,
-                          self.cutoff_hz))
-        self.status = f"Recording measurements on {self.port}."
+        self.sequence += 1
+        self.count += 1
+        row = (self.sequence, reading.timestamp.isoformat(timespec="milliseconds"),
+               reading.monotonic_time - self.origin, reading.adc, reading.voltage, force, voltage,
+               self.settings.cutoff_hz, adc, height, self.settings.zero_adc,
+               self.converter.sensitivity if self.converter else None)
+        self.recent.append(row)
+        self.pending_rows.append((self.generation, row))
+        self.capture_samples.append((reading.monotonic_time, adc, reading.adc))
+        self.latest = {"adc": reading.adc, "filtered_adc": adc, "force": force, "voltage": reading.voltage}
 
-    def reset(self):
-        self.generation += 1
-        self.rows.clear()
-        self.origin = None
-        self.reset_time = time.monotonic()
-
-    def save(self, rows):
-        if not rows:
-            return "There are no recorded samples to save."
-        self.output_directory.mkdir(parents=True, exist_ok=True)
-        start, end = (row[0].strftime("%m-%d-%Y_%H%M%S") for row in (rows[0], rows[-1]))
-        stem = f"test_{start}_{end}"
-        book = Workbook(write_only=True)
-        sheet = book.create_sheet("Measurements")
-        sheet.freeze_panes = "B2"
-        for column, width in zip("ABCDEFG", (36, 20, 14, 16, 16, 24, 24)):
-            sheet.column_dimensions[column].width = width
-        sheet.append(("Local timestamp", "Elapsed time (s)", "ADC count", "Voltage (V)",
-                      "Force (N)", "Filtered voltage (V)", "Digital cutoff (Hz)"))
-        for timestamp, *measurements in rows:
-            sheet.append((timestamp.isoformat(timespec="milliseconds"), *measurements))
-        index = 1
-        while True:
-            suffix = "" if index == 1 else f"_{index}"
-            path = self.output_directory / f"{stem}{suffix}.xlsx"
+    async def _flush(self):
+        async with self.flush_lock:
+            if not self.pending_rows:
+                return
+            pending, self.pending_rows = self.pending_rows, []
+            groups = defaultdict(list)
+            for generation, row in pending:
+                groups[generation].append(row)
             try:
-                stream = path.open("xb")
-                break
-            except FileExistsError:
-                index += 1
-        try:
-            with stream:
-                book.save(stream)
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
-        return f"Excel file saved to {path}"
-
-    def _set_cutoff(self, cutoff):
-        if type(cutoff) not in (int, float) or not MIN_CUTOFF_HZ <= cutoff <= MAX_CUTOFF_HZ:
-            return f"Enter a cutoff between {MIN_CUTOFF_HZ:g} and {MAX_CUTOFF_HZ:g} Hz."
-        if cutoff != self.cutoff_hz:
-            self.filter_sos = butter(2, cutoff, fs=SAMPLE_RATE_HZ, btype="lowpass", output="sos")
-            self.cutoff_hz = cutoff
-        return f"Digital filter cutoff set to {cutoff:g} Hz."
+                for generation, rows in groups.items():
+                    await asyncio.to_thread(self.store.append, generation, rows)
+            except BaseException:
+                self.pending_rows = pending + self.pending_rows
+                raise
 
     async def _acquire(self, monitor):
-        sos = None
-        voltage = None
-        filter_state = None
-
         try:
             while not self.stop_acquisition.is_set():
                 reading = await asyncio.to_thread(monitor.read)
                 if reading is not None and not self.stop_acquisition.is_set():
-                    if sos is not self.filter_sos:
-                        sos = self.filter_sos
-                        baseline = reading.voltage if voltage is None else voltage
-                        filter_state = sosfilt_zi(sos) * baseline
-
-                    filtered_voltage, filter_state = sosfilt(
-                        sos, [reading.voltage], zi=filter_state
-                    )
-                    voltage = float(filtered_voltage[0])
-                    force = self.converter.to_newtons(voltage)
-                    self.plot(reading, force, voltage)
-        except OSError as error:
-            self.status = f"Connection to {monitor.port} lost. Check the USB cable and refresh ports. {error}"
+                    self._record(reading)
+                    if len(self.pending_rows) >= 32:
+                        await self._flush()
+        except (OSError, ValueError, RuntimeError) as error:
+            self.status = f"Acquisition stopped. {error}"
+        except Exception as error:
+            self.status = f"Could not record measurements. {error}"
         finally:
             try:
-                await asyncio.to_thread(monitor.close)
-            except OSError as error:
-                self.status = f"Could not close {monitor.port}: {error}"
+                await self._flush()
             finally:
+                await asyncio.to_thread(monitor.close)
                 self.port = None
+                self.capture_samples.clear()
+                self.edit_index = None
+                self.edit_started = None
 
     async def _disconnect(self):
         if self.acquisition is not None:
@@ -361,142 +162,220 @@ class ForcePlotter:
             await self.acquisition
             self.acquisition = None
 
-    async def _serial_command(self, action, selected):
-        if action == "disconnect_port":
-            port = self.port
-            await self._disconnect()
-            if port and not self.status.startswith("Could not close"):
-                self.status = f"Disconnected from {port}."
-            return {"port": self.port, "status": self.status}
+    async def _ports(self):
+        ports = await asyncio.to_thread(list_ports.comports)
+        return [{"device": port.device, "description": port.description} for port in sorted(ports)]
 
-        try:
-            ports = [
-                {"device": info.device, "description": info.description if info.description != "n/a" else ""}
-                for info in sorted(await asyncio.to_thread(list_ports.comports))
-            ]
-        except OSError as error:
-            self.status = f"Could not list serial ports. Try Refresh ports. {error}"
-            return {"port": self.port, "status": self.status}
-
-        if action == "ports":
-            if self.port is None:
-                self.status = ("Select a serial port and click Connect." if ports else
-                               "No serial ports found. Plug in the ESP32 and click Refresh ports.")
-            return {"ports": ports, "port": self.port, "status": self.status}
-
+    async def _connect(self, port):
         if self.port is not None:
-            return {"port": self.port, "status": self.status}
-        if not any(selected == info["device"] for info in ports):
-            self.status = "That port is no longer available. Select a port or click Refresh ports."
-            return {"ports": ports, "port": None, "status": self.status}
-
+            raise ValueError("Disconnect the active serial port first.")
+        if port not in [item["device"] for item in await self._ports()]:
+            raise ValueError("Select an available serial port.")
         await self._disconnect()
-        monitor = ESP32Monitor(selected)
+        monitor = ESP32Monitor(port)
         try:
             await asyncio.to_thread(monitor.start)
-        except OSError as error:
-            try:
-                await asyncio.to_thread(monitor.close)
-            except OSError:
-                pass
-            self.status = f"Could not open {selected}. Check the USB cable and close other apps using the port. {error}"
-        else:
-            self.last_force = None
-            self.port = selected
-            self.status = f"Connected to {selected}. Waiting for measurements…"
-            self.stop_acquisition.clear()
-            self.acquisition = asyncio.create_task(self._acquire(monitor))
-        return {"port": self.port, "status": self.status}
+        except BaseException:
+            await asyncio.to_thread(monitor.close)
+            raise
+        self._configure_filter()
+        self.latest = None
+        self.port = port
+        self.stop_acquisition.clear()
+        self.acquisition = asyncio.create_task(self._acquire(monitor))
+        self.status = f"Recording on {port}."
+
+    def _read(self, command):
+        cursor = int(command.get("cursor", 0))
+        reset = command.get("generation") != self.generation
+        if self.recent and cursor < self.recent[0][0] - 1:
+            reset = True
+        if reset:
+            cursor = 0
+        rows = [row for row in self.recent if row[0] > cursor][:2000]
+        return {"rows": rows, "cursor": rows[-1][0] if rows else cursor,
+                "generation": self.generation, "reset": reset, "count": self.count,
+                "elapsed": self.recent[-1][2] if self.recent else 0,
+                "port": self.port, "status": self.status, "live": self.latest,
+                "capture": self._live_capture(), "editing": self.edit_index}
+
+    async def _execute(self, command):
+        action = command.get("action")
+        if action == "read":
+            return self._read(command)
+        if action == "history":
+            start = finite_number(command.get("start", 0), "Start time", 0)
+            end = finite_number(command.get("end", self.recent[-1][2] if self.recent else 0), "End time", start)
+            maximum_id, generation = self.sequence, self.generation
+            await self._flush()
+            rows = await asyncio.to_thread(self.store.history, generation, maximum_id, start, end)
+            return {"rows": rows, "generation": generation}
+        async with self.command_lock:
+            return await self._change(command)
+
+    async def _change(self, command):
+        action = command.get("action")
+        if action == "state":
+            return {"config": self.settings.to_dict(), "ports": await self._ports(), "status": self.status}
+        if action == "ports":
+            return {"ports": await self._ports(), "status": "Serial ports refreshed."}
+        if action == "connect":
+            await self._connect(command.get("port"))
+            return {"status": self.status}
+        if action == "disconnect":
+            await self._disconnect()
+            self.status = "Disconnected."
+            return {"status": self.status}
+        if action == "begin_edit":
+            if self.port is None:
+                raise ValueError("Connect the ESP32 before editing a calibration point.")
+            if self.settings.zero_adc is None:
+                raise ValueError("Capture zero before adding known loads.")
+            index = command.get("index")
+            if type(index) is not int or index not in range(3):
+                raise ValueError("Choose one of the three points.")
+            if self.edit_index is not None:
+                raise ValueError("Save or cancel the current point first.")
+            self.edit_index = index
+            self.edit_started = time.monotonic()
+            return {"status": "Apply the force, enter height and force, then click Save when stable."}
+        if action == "cancel_edit":
+            self.edit_index = self.edit_started = None
+            return {"status": "Edits cancelled.", "config": self.settings.to_dict()}
+        if action == "save_point":
+            index = command.get("index")
+            if type(index) is not int or index != self.edit_index:
+                raise ValueError("Click Edit on the point before saving.")
+            height = finite_number(command.get("height_cm"), "Height (cm)", 0.1, 10000)
+            force = finite_number(command.get("force_n"), "Force (N)")
+            capture = self._capture()
+            point = CalibrationPoint(height, force, capture["adc"], self.settings.zero_adc,
+                                     capture["std"], capture["samples"], datetime.now().astimezone().isoformat())
+            if abs(point.delta_adc) < max(0.5, 2 * point.adc_std):
+                raise ValueError("The ADC change is too small compared with the noise. Apply a larger known force.")
+            points = list(self.settings.points)
+            points[index] = point
+            self._commit_settings(replace(self.settings, points=tuple(points)))
+            self.edit_index = self.edit_started = None
+            message = "Point saved to config.json."
+            if self.converter:
+                message += " Calibration applied to new measurements."
+            return {"status": message, "config": self.settings.to_dict()}
+        if action == "capture_zero":
+            if self.edit_index is not None:
+                raise ValueError("Save or cancel the current point before capturing zero.")
+            capture = self._capture()
+            self._commit_settings(replace(self.settings, zero_adc=capture["adc"],
+                                          zero_captured_at=datetime.now().astimezone().isoformat()))
+            return {"status": "Zero captured and saved.", "config": self.settings.to_dict()}
+        if action == "set_height":
+            height = finite_number(command.get("height_cm"), "Grip height (cm)", 0.1, 10000)
+            self._commit_settings(replace(self.settings, grip_height_cm=height))
+            return {"status": f"Grip height saved at {height:g} cm.", "config": self.settings.to_dict()}
+        if action == "set_cutoff":
+            if self.edit_index is not None:
+                raise ValueError("Save or cancel the calibration point before changing the filter.")
+            cutoff = finite_number(command.get("cutoff_hz"), "Cutoff (Hz)", MIN_CUTOFF_HZ, MAX_CUTOFF_HZ)
+            changed = cutoff != self.settings.cutoff_hz
+            self._commit_settings(replace(self.settings, cutoff_hz=cutoff))
+            if changed:
+                self._configure_filter()
+            return {"status": f"Filter cutoff saved at {cutoff:g} Hz.", "config": self.settings.to_dict()}
+        if action == "check_load":
+            if self.converter is None or self.settings.zero_adc is None:
+                raise ValueError("Save all three calibration points first.")
+            height = finite_number(command.get("height_cm"), "Height (cm)", 0.1, 10000)
+            expected = finite_number(command.get("force_n"), "Force (N)")
+            capture = self._capture()
+            measured = self.converter.to_newtons(capture["adc"], self.settings.zero_adc, height)
+            return {"status": f"Expected {expected:.3f} N · Measured {measured:.3f} N · "
+                              f"Absolute error {abs(measured - expected):.3f} N"}
+        if action == "reset":
+            await self._flush()
+            self.generation += 1
+            self.count = 0
+            self.origin = None
+            self.recent.clear()
+            return {"status": "Plot cleared. A new recording has started.", "generation": self.generation}
+        if action == "export":
+            maximum_id, generation = self.sequence, self.generation
+            await self._flush()
+            path = await asyncio.to_thread(self.store.export, self.output_directory, generation, maximum_id)
+            return {"status": f"Excel file saved to {path}"}
+        raise ValueError("Unknown action.")
+
+    async def _reply(self, socket, command):
+        request_id = command.get("id")
+        try:
+            response = await self._execute(command)
+            payload = {"id": request_id, "ok": True, **response}
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            payload = {"id": request_id, "ok": False, "error": str(error)}
+        except Exception as error:
+            payload = {"id": request_id, "ok": False, "error": f"Operation failed. {error}"}
+        if not socket.closed:
+            await socket.send_json(payload)
 
     async def _stream(self, request):
-        if self.ready.is_set() or request.headers.get("Origin") != self.address:
+        if self.socket is not None or request.headers.get("Origin") != self.address:
             raise web.HTTPForbidden()
-        socket = web.WebSocketResponse(heartbeat=25)
+        socket = web.WebSocketResponse(heartbeat=25, max_msg_size=16384)
         await socket.prepare(request)
-        self.ready.set()
+        self.socket = socket
         try:
             async for message in socket:
                 if message.type != WSMsgType.TEXT:
                     break
-                command = message.json()
-                action = command["action"]
-                count = max(0, min(int(command["count"]), len(self.rows)))
-                reply = {"action": action}
-                current = command["generation"] == self.generation
-                if action == "read":
-                    if not current:
-                        count = 0
-                    batch = self.rows[count:count + 2000]
-                    reply.update(
-                        x=[row[1] for row in batch],
-                        signals={
-                            "adc": [row[2] for row in batch],
-                            "voltage": [row[3] for row in batch],
-                            "force": [row[4] for row in batch],
-                            "filtered_voltage": [row[5] for row in batch],
-                        },
-                        status=self.status,
-                        port=self.port,
-                    )
-                elif action in {"ports", "connect_port", "disconnect_port"}:
-                    reply.update(await self._serial_command(action, command.get("port")))
-                elif action == "reset":
-                    self.reset()
-                    reply["generation"] = self.generation
-                elif action == "set_cutoff":
-                    status = self._set_cutoff(command.get("cutoff_hz"))
-                    reply.update(status=status, cutoff_hz=self.cutoff_hz)
-                elif action == "tare":
-                    if self.last_force is None:
-                        reply["status"] = "Wait for the first reading before zeroing the force."
-                    else:
-                        self.force_offset = self.last_force
-                        reply["status"] = "Current force reading set as zero."
-                elif action == "cancel_tare":
-                    self.force_offset = 0.0
-                    reply["status"] = "Original force zero restored."
-                elif action == "save":
-                    try:
-                        reply["status"] = await asyncio.to_thread(self.save, self.rows.copy())
-                    except OSError as error:
-                        reply["status"] = f"Could not save the Excel file: {error}"
-                await socket.send_json(reply)
+                try:
+                    command = message.json()
+                    if not isinstance(command, dict):
+                        raise ValueError("Invalid command.")
+                except ValueError:
+                    continue
+                task = asyncio.create_task(self._reply(socket, command))
+                self.tasks.add(task)
+                task.add_done_callback(self.tasks.discard)
         finally:
-            try:
-                await self._disconnect()
-            finally:
-                self.closed.set()
+            if self.tasks:
+                await asyncio.gather(*tuple(self.tasks), return_exceptions=True)
+            await self._disconnect()
+            self.socket = None
+            self.closed.set()
         return socket
 
     async def __aenter__(self):
-        
-        script = get_plotlyjs()
+        assets = Path(__file__).resolve().parent / "web"
+        plotly_script = get_plotlyjs()
 
         async def page(request):
-            html = (PAGE.replace("__MIN_CUTOFF__", f"{MIN_CUTOFF_HZ:g}")
-                    .replace("__MAX_CUTOFF__", f"{MAX_CUTOFF_HZ:g}")
-                    .replace("__DEFAULT_CUTOFF__", f"{self.cutoff_hz:g}"))
-            return web.Response(text=html, content_type="text/html")
+            return web.FileResponse(assets / "index.html")
 
-        async def javascript(request):
-            return web.Response(text=script, content_type="application/javascript")
+        async def plotly(request):
+            return web.Response(text=plotly_script, content_type="application/javascript")
+
+        async def favicon(request):
+            root = Path(__file__).resolve().parent
+            for candidate in (root / "docs/images/logo.png", root / "docs/logo/logo.png", root / "favicon.png"):
+                if candidate.is_file():
+                    return web.FileResponse(candidate)
+            return web.Response(status=204)
 
         app = web.Application()
-        app.add_routes([web.get(self.prefix + "/", page), web.get(self.prefix + "/plotly.js", javascript),
-                        web.get(self.prefix + "/stream", self._stream)])
-        logo_path = Path(__file__).resolve().parent / "docs" / "images" / "logo.png"
-        async def favicon(request):
-            return web.FileResponse(logo_path)
-
-        app.router.add_get(self.prefix + "/favicon.png", favicon)
+        app.add_routes([web.get(self.prefix + "/", page), web.get(self.prefix + "/plotly.js", plotly),
+                        web.get(self.prefix + "/stream", self._stream), web.get(self.prefix + "/favicon.png", favicon)])
+        app.router.add_static(self.prefix + "/assets/", assets, show_index=False)
         self.runner = web.AppRunner(app)
         await self.runner.setup()
         await web.TCPSite(self.runner, "127.0.0.1", 0).start()
         self.address = f"http://127.0.0.1:{self.runner.addresses[0][1]}"
         url = self.address + self.prefix + "/"
-        print(f"Open {url} to start the test. Close the tab to finish.", flush=True)
+        print(f"Open {url}. Close the tab to finish.", flush=True)
         await asyncio.to_thread(webbrowser.open_new_tab, url)
         return self
 
     async def __aexit__(self, *exception):
-        await self.runner.cleanup()
+        await self._disconnect()
+        if self.runner is not None:
+            await self.runner.cleanup()
+        await self._flush()
+        self.store.close()

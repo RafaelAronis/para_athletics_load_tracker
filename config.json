@@ -1,0 +1,43 @@
+{
+  "version": 2,
+  "model": "adc_bending_moment",
+  "sample_rate_hz": 100.0,
+  "cutoff_hz": 5.0,
+  "grip_height_cm": 20.0,
+  "zero_adc": 895.0591580595631,
+  "zero_captured_at": "2026-12-02T18:36:46.404158-03:00",
+  "points": [
+    {
+      "height_cm": 20.0,
+      "force_n": 20.0,
+      "adc": 890.1180417688439,
+      "zero_adc": 885.3864021934069,
+      "adc_std": 0.8624871922617863,
+      "samples": 100,
+      "captured_at": "2026-12-02T18:30:57.005627-03:00"
+    },
+    {
+      "height_cm": 20.0,
+      "force_n": 20.0,
+      "adc": 887.8168961916591,
+      "zero_adc": 885.3864021934069,
+      "adc_std": 1.1653008926321236,
+      "samples": 101,
+      "captured_at": "2026-12-02T18:31:02.686205-03:00"
+    },
+    {
+      "height_cm": 21.0,
+      "force_n": 21.0,
+      "adc": 887.9666627059463,
+      "zero_adc": 885.3864021934069,
+      "adc_std": 1.0368842954537463,
+      "samples": 100,
+      "captured_at": "2026-12-02T18:31:19.988629-03:00"
+    }
+  ],
+  "calibration": {
+    "sensitivity_adc_per_nm": 0.7780167422131445,
+    "rmse_n": 7.179508612948329,
+    "max_error_n": 10.40834032682531
+  }
+}

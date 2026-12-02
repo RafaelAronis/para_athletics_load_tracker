@@ -1,0 +1,71 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; color: #36444d; background: #f3f5f6; font: 15px system-ui, sans-serif; }
+main { max-width: 1360px; margin: 28px auto; padding: 0 24px; }
+header, .dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+header { margin-bottom: 18px; }
+h1 { margin: 0; font-size: 23px; font-weight: 650; }
+header span { color: #6b7880; font-size: 13px; }
+.workspace { background: white; border: 1px solid #dce2e5; border-radius: 12px; overflow: hidden; }
+.controls, form, .inline { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+.controls { padding: 13px 20px; border-bottom: 1px solid #e9edef; }
+.controls form { margin-right: 16px; }
+label { font-weight: 500; }
+input, select, button { font: inherit; color: inherit; padding: 8px 11px; border: 1px solid #c9d3d9; border-radius: 6px; background: white; }
+input[type=number] { width: 110px; }
+input[type=checkbox] { width: auto; accent-color: #17647b; }
+button { cursor: pointer; }
+button:hover:not(:disabled) { background: #eaf3f6; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #17647b; outline-offset: 2px; }
+button:disabled { cursor: default; opacity: .48; }
+input:disabled { background: #eff2f4; color: #56666e; opacity: 1; }
+.primary, .point-button { background: #17647b; border-color: #17647b; color: white; }
+.primary:hover:not(:disabled), .point-button:hover:not(:disabled) { background: #115467; }
+.hint { color: #667780; font-size: 13px; line-height: 1.5; }
+.workspace > .hint { margin: 9px 20px; }
+.readings { display: flex; gap: 22px; flex-wrap: wrap; align-items: center; padding: 12px 20px; }
+#force-reading { font-size: 26px; font-variant-numeric: tabular-nums; }
+#calibration-status { font-size: 13px; color: #667780; }
+.plots label { display: flex; align-items: center; gap: 5px; margin-right: 10px; }
+.chart-actions { border: 0; }
+#view-label { font-size: 13px; color: #667780; }
+#chart { min-height: 430px; height: 65vh; }
+footer { border-top: 1px solid #e9edef; padding: 14px 20px; display: flex; gap: 20px; justify-content: space-between; font-size: 13px; }
+#sample-count { white-space: nowrap; }
+dialog { width: min(820px, calc(100% - 24px)); max-height: 92vh; padding: 24px; color: inherit; border: 1px solid #cbd5da; border-radius: 12px; }
+dialog::backdrop { background: #22323e88; }
+h2 { margin: 0; font-size: 25px; }
+#close-calibration { border: 0; font-size: 26px; padding: 0 9px; }
+.calibration-card { border: 1px solid #dce3e7; border-radius: 8px; padding: 18px; margin-top: 16px; }
+h3 { margin: 0 0 10px; font-size: 17px; }
+p { line-height: 1.5; margin: 10px 0; }
+.table-scroll { overflow-x: auto; margin-top: 15px; }
+table { width: 100%; border-collapse: collapse; }
+th { background: #17647b; color: white; text-align: left; font-weight: 550; }
+th, td { padding: 9px 8px; }
+tbody tr:nth-child(odd) { background: #e5eaed; }
+tbody tr:nth-child(even) { background: #f0f3f5; }
+table input { width: 100% !important; min-width: 92px; padding: 7px; font-variant-numeric: tabular-nums; }
+table input:disabled { border-color: transparent; background: transparent; }
+table input[readonly] { border-color: transparent; background: transparent; }
+td:last-child { min-width: 95px; }
+.point-button { min-width: 75px; }
+.cancel-point { display: block; font-size: 12px; padding: 3px 6px; margin-top: 5px; }
+.equation { background: #eef5f7; padding: 12px; border-radius: 6px; font-size: 18px; line-height: 1.7; overflow-wrap: anywhere; }
+.equation.small { font-size: 15px; }
+dl { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 16px 0; }
+dd { margin: 0; font-variant-numeric: tabular-nums; }
+summary { cursor: pointer; margin-top: 16px; }
+details form { margin: 14px 0; }
+.error { color: #a62f2f; }
+#calibration-message, #capture-status { min-height: 22px; }
+@media (max-width: 620px) {
+  main { padding: 0 8px; margin-top: 14px; }
+  header { align-items: start; }
+  h1 { font-size: 18px; }
+  header span { font-size: 11px; }
+  .controls { padding: 10px 12px; }
+  dialog { padding: 14px; }
+  .calibration-card { padding: 12px; }
+  footer { flex-direction: column; gap: 6px; }
+}
