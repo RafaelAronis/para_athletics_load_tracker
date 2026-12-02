@@ -14,5 +14,5 @@ void loop() {
   const float voltage = adc * VOLTAGE_MAX / ADC_MAX;
 
   Serial.printf("%d | %.3f V\n", adc, voltage);
-  delay(100);
+  delay(10);
 }
