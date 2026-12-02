@@ -7,6 +7,7 @@ from secrets import token_urlsafe
 from aiohttp import WSMsgType, web
 from openpyxl import Workbook
 from plotly.offline import get_plotlyjs
+from scipy.signal import butter, sosfilt, sosfilt_zi
 
 from serial.tools import list_ports
 
@@ -212,11 +213,21 @@ class ForcePlotter:
         return f"Excel file saved to {path}"
 
     async def _acquire(self, monitor):
+        sos = butter(2, 5.0, fs=100.0, btype="lowpass", output="sos")
+        filter_state = None
+
         try:
             while not self.stop_acquisition.is_set():
                 reading = await asyncio.to_thread(monitor.read)
                 if reading is not None and not self.stop_acquisition.is_set():
-                    self.plot(reading, self.converter.to_newtons(reading.voltage))
+                    if filter_state is None:
+                        filter_state = sosfilt_zi(sos) * reading.voltage
+
+                    filtered_voltage, filter_state = sosfilt(
+                        sos, [reading.voltage], zi=filter_state
+                    )
+                    force = self.converter.to_newtons(float(filtered_voltage[0]))
+                    self.plot(reading, force)
         except OSError as error:
             self.status = f"Connection to {monitor.port} lost. Check the USB cable and refresh ports. {error}"
         finally:

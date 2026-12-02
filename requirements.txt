@@ -15,5 +15,6 @@ plotly==7.1.0
 propcache==0.5.4
 pyserial==3.5
 PyYAML==6.0.3
+scipy
 typing_extensions==4.16.0
 yarl==1.25.1
