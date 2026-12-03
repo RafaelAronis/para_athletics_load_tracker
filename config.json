@@ -8,17 +8,17 @@
   "locked_height_cm": 31.320754716981135,
   "optical_points": [
     {
-      "height_cm": 10,
-      "distance_mm": 124.9
+      "height_cm": 73,
+      "distance_mm": 815.2
     },
     {
-      "height_cm": 20,
-      "distance_mm": 215
+      "height_cm": 65.5,
+      "distance_mm": 726
     }
   ],
   "optical_fit": {
-    "slope": 0.11098779134295228,
-    "offset": -3.862375138734741
+    "slope": 0.08408071748878919,
+    "offset": 4.457399103139053
   },
   "zero_adc": 868.5496652748684,
   "zero_captured_at": "2026-12-02T19:20:43.477100-03:00",
