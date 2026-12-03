@@ -14,10 +14,13 @@ from plotly.offline import get_plotlyjs
 from scipy.signal import butter, sosfilt, sosfilt_zi
 from serial.tools import list_ports
 
-from calibration_settings import CalibrationSettings, MAX_CUTOFF_HZ, MIN_CUTOFF_HZ, SAMPLE_RATE_HZ
+from calibration_settings import CalibrationSettings, OpticalPoint, MAX_CUTOFF_HZ, MIN_CUTOFF_HZ, SAMPLE_RATE_HZ
 from esp32_monitor import ESP32Monitor
 from force_conversion import CalibrationPoint, finite_number
 from measurement_store import MeasurementStore
+
+
+OPTICAL_MAX_AGE = 0.25  # Five nominal 50 ms optical periods.
 
 
 class ForcePlotter:
@@ -26,6 +29,8 @@ class ForcePlotter:
         self.config_path = Path(config_path)
         self.settings, self.status = CalibrationSettings.load(self.config_path)
         self.converter = self.settings.converter
+        self.optical_fit = self.settings.optical_fit
+        self.distances = deque(maxlen=64)
         self.store = MeasurementStore()
         self.pending_rows = []
         self.flush_lock = asyncio.Lock()
@@ -95,6 +100,29 @@ class ForcePlotter:
         settings.save(self.config_path)
         self.settings = settings
         self.converter = converter
+        self.optical_fit = settings.optical_fit
+
+    def _raw_distance(self, now):
+        if self.distances and now - self.distances[-1][0] <= OPTICAL_MAX_AGE:
+            return self.distances[-1][1]
+        return None
+
+    def _optical_height(self, raw):
+        if raw is None or self.optical_fit is None:
+            return None
+        height = self.optical_fit["slope"] * raw + self.optical_fit["offset"]
+        return height if 0.1 <= height <= 10000 else None
+
+    def _optical_capture(self, now):
+        start = max(now - 1, self.edit_started or 0)
+        window = [(t, mm) for t, mm in self.distances if t >= start]
+        if self._raw_distance(now) is None or not window:
+            return {"mm": None, "ready": False, "reason": "Waiting for a valid optical reading."}
+        values = [mm for _, mm in window]
+        settled = (len(values) >= 5 and window[-1][0] - window[0][0] >= 0.5
+                   and max(values) - min(values) <= 10)
+        return {"mm": mean(values), "ready": settled,
+                "reason": "Ready to save." if settled else "Hold the target still at the reference height."}
 
     def _record(self, reading):
         inputs = np.array([[reading.adc, reading.voltage]], dtype=float)
@@ -103,7 +131,19 @@ class ForcePlotter:
         values, self.filter_state = sosfilt(self.filter_sos, inputs, axis=0, zi=self.filter_state)
         adc, voltage = map(float, values[0])
         force = None
-        height = self.settings.grip_height_cm
+        now = reading.monotonic_time
+        if reading.distance_mm is not None:
+            if self._raw_distance(now) is None or not 1 <= reading.distance_mm <= 65534:
+                self.distances.clear()
+            if 1 <= reading.distance_mm <= 65534:
+                self.distances.append((now, reading.distance_mm))
+        mode = self.settings.height_mode
+        if mode == "auto":
+            height = self._optical_height(self._raw_distance(now))
+        elif mode == "locked":
+            height = self.settings.locked_height_cm
+        else:
+            height = self.settings.grip_height_cm
         if self.converter is not None and self.settings.zero_adc is not None and height is not None:
             force = self.converter.to_newtons(adc, self.settings.zero_adc, height)
         if self.origin is None:
@@ -113,7 +153,7 @@ class ForcePlotter:
         row = (self.sequence, reading.timestamp.isoformat(timespec="milliseconds"),
                reading.monotonic_time - self.origin, reading.adc, reading.voltage, force, voltage,
                self.settings.cutoff_hz, adc, height, self.settings.zero_adc,
-               self.converter.sensitivity if self.converter else None)
+               self.converter.sensitivity if self.converter else None, reading.distance_mm, mode)
         self.recent.append(row)
         self.pending_rows.append((self.generation, row))
         self.capture_samples.append((reading.monotonic_time, adc, reading.adc))
@@ -152,6 +192,8 @@ class ForcePlotter:
             finally:
                 await asyncio.to_thread(monitor.close)
                 self.port = None
+                self.distances.clear()
+                self.latest = None
                 self.capture_samples.clear()
                 self.edit_index = None
                 self.edit_started = None
@@ -193,10 +235,16 @@ class ForcePlotter:
         if reset:
             cursor = 0
         rows = [row for row in self.recent if row[0] > cursor][:2000]
-        return {"rows": rows, "cursor": rows[-1][0] if rows else cursor,
+        now = time.monotonic()
+        raw = self._raw_distance(now)
+        live = self.latest
+        if live and self.settings.height_mode == "auto" and raw is None:
+            live = {**live, "force": None}
+        return {"raw_mm": raw, "optical_height_cm": self._optical_height(raw),
+                "optical_capture": self._optical_capture(now), "rows": rows, "cursor": rows[-1][0] if rows else cursor,
                 "generation": self.generation, "reset": reset, "count": self.count,
                 "elapsed": self.recent[-1][2] if self.recent else 0,
-                "port": self.port, "status": self.status, "live": self.latest,
+                "port": self.port, "status": self.status, "live": live,
                 "capture": self._live_capture(), "editing": self.edit_index}
 
     async def _execute(self, command):
@@ -226,18 +274,21 @@ class ForcePlotter:
             await self._disconnect()
             self.status = "Disconnected."
             return {"status": self.status}
-        if action == "begin_edit":
+        if action in ("begin_edit", "begin_optical"):
+            optical = action == "begin_optical"
             if self.port is None:
                 raise ValueError("Connect the ESP32 before editing a calibration point.")
-            if self.settings.zero_adc is None:
+            if not optical and self.settings.zero_adc is None:
                 raise ValueError("Capture zero before adding known loads.")
             index = command.get("index")
-            if type(index) is not int or index not in range(3):
-                raise ValueError("Choose one of the three points.")
+            if type(index) is not int or index not in range(2 if optical else 3):
+                raise ValueError("Choose a valid calibration point.")
             if self.edit_index is not None:
                 raise ValueError("Save or cancel the current point first.")
-            self.edit_index = index
+            self.edit_index = f"optical-{index}" if optical else index
             self.edit_started = time.monotonic()
+            if optical:
+                return {"status": "Enter the measured grip height and hold the target still."}
             return {"status": "Apply the force, enter height and force, then click Save when stable."}
         if action == "cancel_edit":
             self.edit_index = self.edit_started = None
@@ -261,6 +312,18 @@ class ForcePlotter:
             if self.converter:
                 message += " Calibration applied to new measurements."
             return {"status": message, "config": self.settings.to_dict()}
+        if action == "save_optical":
+            index = command.get("index")
+            if type(index) is not int or index not in range(2) or self.edit_index != f"optical-{index}":
+                raise ValueError("Click Edit on the optical point before saving.")
+            capture = self._optical_capture(time.monotonic())
+            if not capture["ready"]:
+                raise ValueError(capture["reason"])
+            points = list(self.settings.optical_points)
+            points[index] = OpticalPoint(command.get("height_cm"), capture["mm"])
+            self._commit_settings(replace(self.settings, optical_points=tuple(points)))
+            self.edit_index = self.edit_started = None
+            return {"status": "Optical point saved.", "config": self.settings.to_dict()}
         if action == "capture_zero":
             if self.edit_index is not None:
                 raise ValueError("Save or cancel the current point before capturing zero.")
@@ -270,8 +333,23 @@ class ForcePlotter:
             return {"status": "Zero captured and saved.", "config": self.settings.to_dict()}
         if action == "set_height":
             height = finite_number(command.get("height_cm"), "Grip height (cm)", 0.1, 10000)
-            self._commit_settings(replace(self.settings, grip_height_cm=height))
+            self._commit_settings(replace(self.settings, grip_height_cm=height, height_mode="manual"))
             return {"status": f"Grip height saved at {height:g} cm.", "config": self.settings.to_dict()}
+        if action == "set_height_mode":
+            mode = command.get("mode")
+            settings = self.settings
+            if mode == "locked":
+                height = self._optical_height(self._raw_distance(time.monotonic()))
+                if height is None:
+                    raise ValueError("A calibrated, current optical reading is needed to lock the height.")
+                settings = replace(settings, locked_height_cm=height)
+            elif mode == "auto":
+                if self.optical_fit is None:
+                    raise ValueError("Save both optical calibration points first.")
+            elif mode != "manual":
+                raise ValueError("Unknown grip height mode.")
+            self._commit_settings(replace(settings, height_mode=mode))
+            return {"status": "Grip height mode saved.", "config": self.settings.to_dict()}
         if action == "set_cutoff":
             if self.edit_index is not None:
                 raise ValueError("Save or cancel the calibration point before changing the filter.")

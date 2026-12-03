@@ -4,6 +4,22 @@
   "sample_rate_hz": 100.0,
   "cutoff_hz": 5.0,
   "grip_height_cm": 55.0,
+  "height_mode": "auto",
+  "locked_height_cm": 31.320754716981135,
+  "optical_points": [
+    {
+      "height_cm": 10,
+      "distance_mm": 124.9
+    },
+    {
+      "height_cm": 20,
+      "distance_mm": 215
+    }
+  ],
+  "optical_fit": {
+    "slope": 0.11098779134295228,
+    "offset": -3.862375138734741
+  },
   "zero_adc": 868.5496652748684,
   "zero_captured_at": "2026-12-02T19:20:43.477100-03:00",
   "points": [

@@ -19,6 +19,8 @@ let config = null;
 let editing = null;
 let busy = false;
 let exportBusy = false;
+let opticalCapture = {ready: false, mm: null};
+let opticalHeight = null;
 let capture = {ready: false, adc: null};
 let liveRows = [];
 let historyRows = [];
@@ -61,7 +63,18 @@ function controls() {
   element('refresh-ports').disabled = unavailable;
   element('connect-port').disabled = unavailable || (!port && !element('serial-port').value);
   element('connect-port').textContent = port ? 'Disconnect' : 'Connect';
-  element('grip-height').disabled = unavailable;
+  const heightMode = config?.height_mode ?? 'manual';
+  const manual = heightMode === 'manual';
+  const locked = heightMode === 'locked';
+  element('height-mode').disabled = unavailable;
+  for (const id of ['manual-label', 'grip-height', 'save-height']) element(id).hidden = !manual;
+  element('grip-height').disabled = unavailable || !manual;
+  element('sensor-height').hidden = manual;
+  element('sensor-height').textContent = locked
+    ? format(config.locked_height_cm, 1) + ' cm · locked'
+    : opticalHeight == null ? 'Waiting for a valid reading…' : format(opticalHeight, 1) + ' cm';
+  element('lock-again').hidden = !locked;
+  element('lock-again').disabled = unavailable || !port || opticalHeight == null;
   element('save-height').disabled = unavailable;
   element('cutoff-hz').disabled = unavailable || editing !== null;
   element('save-cutoff').disabled = unavailable || editing !== null;
@@ -74,12 +87,12 @@ function controls() {
   element('history-view').disabled = unavailable || sampleCount === 0;
   element('close-calibration').disabled = busy;
   for (const row of tableRows) {
-    const active = row.index === editing;
+    const active = row.key === editing;
     row.height.disabled = !active || unavailable;
-    row.force.disabled = !active || unavailable;
+    if (!row.optical) row.force.disabled = !active || unavailable;
     row.button.textContent = active ? 'Save' : 'Edit';
-    row.button.disabled = unavailable || !port || config?.zero_adc == null
-      || (editing !== null && !active) || (active && !capture.ready);
+    row.button.disabled = unavailable || !port || (!row.optical && config?.zero_adc == null)
+      || (editing !== null && !active) || (active && !(row.optical ? opticalCapture : capture).ready);
     row.cancel.hidden = !active;
     row.cancel.disabled = unavailable;
   }
@@ -99,14 +112,19 @@ function showPorts(ports) {
 
 function applyConfig(value) {
   config = value;
+  element('height-mode').value = config.height_mode;
   element('grip-height').value = config.grip_height_cm ?? '';
+  const fit = config.optical_fit;
+  element('optical-equation').textContent = fit
+    ? `h(d) = ${format(fit.slope, 5)} × d ${fit.offset < 0 ? '−' : '+'} ${format(Math.abs(fit.offset), 3)}`
+    : 'Save both optical points to calculate h(d).';
   element('cutoff-hz').value = config.cutoff_hz;
   for (const row of tableRows) {
-    if (editing === row.index) continue;
-    const point = config.points[row.index];
+    if (editing === row.key) continue;
+    const point = (row.optical ? config.optical_points : config.points)[row.index];
     row.height.value = point?.height_cm ?? '';
-    row.force.value = point?.force_n ?? '';
-    row.adc.value = point ? format(point.adc) : '';
+    if (!row.optical) row.force.value = point?.force_n ?? '';
+    row.adc.value = point ? format(row.optical ? point.distance_mm : point.adc) : '';
   }
   const calibration = config.calibration;
   element('zero-value').textContent = 'Zero ADC ' + format(config.zero_adc);
@@ -119,6 +137,7 @@ function applyConfig(value) {
     : `Saved points ${config.points.filter(Boolean).length}/3. Save all three points to calculate the relation.`;
   element('calibration-status').textContent = !calibration
     ? `Calibration points ${config.points.filter(Boolean).length}/3`
+    : config.height_mode !== 'manual' ? 'Force calibration active'
     : config.grip_height_cm == null ? 'Calibration ready · enter grip height'
     : `Calibration active · grip height ${config.grip_height_cm} cm`;
   controls();
@@ -142,42 +161,52 @@ async function action(work) {
   }
 }
 
-for (let index = 0; index < 3; index++) {
+function addCalibrationRow(index, optical) {
+  const key = optical ? `optical-${index}` : index;
   const row = document.createElement('tr');
   const number = row.insertCell();
   number.textContent = index + 1;
   const height = document.createElement('input');
   height.type = 'number'; height.min = '0.1'; height.max = '10000'; height.step = 'any';
   height.setAttribute('aria-label', `Point ${index + 1} height in cm`);
-  const force = document.createElement('input');
-  force.type = 'number'; force.step = 'any';
-  force.setAttribute('aria-label', `Point ${index + 1} force in N`);
+  let force;
+  if (!optical) {
+    force = document.createElement('input');
+    force.type = 'number'; force.step = 'any';
+    force.setAttribute('aria-label', `Point ${index + 1} force in N`);
+  }
   const adc = document.createElement('input');
   adc.type = 'text'; adc.readOnly = true; adc.tabIndex = -1;
   adc.setAttribute('aria-label', `Point ${index + 1} ADC`);
-  for (const input of [height, force, adc]) { input.placeholder = '—'; row.insertCell().append(input); }
+  if (optical) {
+    height.setAttribute('aria-label', `Optical point ${index + 1} reference height in cm`);
+    adc.setAttribute('aria-label', `Optical point ${index + 1} sensor reading in mm`);
+  }
+  for (const input of (optical ? [height, adc] : [height, force, adc])) { input.placeholder = '—'; row.insertCell().append(input); }
   const cell = row.insertCell();
   const button = document.createElement('button');
   button.className = 'point-button'; button.textContent = 'Edit';
   const cancel = document.createElement('button');
   cancel.className = 'cancel-point'; cancel.textContent = 'Cancel'; cancel.hidden = true;
   cell.append(button, cancel);
-  element('calibration-table').tBodies[0].append(row);
-  tableRows.push({index, height, force, adc, button, cancel});
+  element(optical ? 'optical-table' : 'calibration-table').tBodies[0].append(row);
+  tableRows.push({key, optical, index, height, force, adc, button, cancel});
   button.onclick = () => action(async () => {
-    if (editing !== index) {
-      const result = await request('begin_edit', {index});
-      editing = index;
-      capture.ready = false;
+    if (editing !== key) {
+      const result = await request(optical ? 'begin_optical' : 'begin_edit', {index});
+      editing = key;
+      (optical ? opticalCapture : capture).ready = false;
       adc.value = '';
       height.focus();
       return result;
     }
-    if (!height.value || !height.reportValidity() || !force.value || !force.reportValidity()) {
-      throw new Error('Enter height in cm and a nonzero force in N.');
+    if (!height.value || !height.reportValidity() || (!optical && (!force.value || !force.reportValidity()))) {
+      throw new Error(optical ? 'Enter the measured height in cm.' : 'Enter height in cm and a nonzero force in N.');
     }
     button.textContent = 'Saving…';
-    const result = await request('save_point', {index, height_cm: height.valueAsNumber, force_n: force.valueAsNumber});
+    const details = {index, height_cm: height.valueAsNumber};
+    if (!optical) details.force_n = force.valueAsNumber;
+    const result = await request(optical ? 'save_optical' : 'save_point', details);
     editing = null;
     return result;
   });
@@ -187,6 +216,9 @@ for (let index = 0; index < 3; index++) {
     return result;
   });
 }
+
+for (let i = 0; i < 3; i++) addCalibrationRow(i, false);
+for (let i = 0; i < 2; i++) addCalibrationRow(i, true);
 
 function selectedSignals() {
   return signals.filter((_, index) => signalInputs[index].checked);
@@ -273,12 +305,17 @@ async function poll() {
     sampleCount = result.count;
     elapsed = result.elapsed;
     capture = result.capture;
+    opticalCapture = result.optical_capture;
+    opticalHeight = result.optical_height_cm;
     if (editing !== null && result.editing === null && !busy) {
       editing = null;
       if (config) applyConfig(config);
     }
-    if (editing !== null) tableRows[editing].adc.value = format(capture.adc);
-    element('capture-status').textContent = editing !== null ? capture.reason : '';
+    const active = tableRows.find(row => row.key === editing);
+    if (active) active.adc.value = format(active.optical ? opticalCapture.mm : capture.adc);
+    element('capture-status').textContent = active && !active.optical ? capture.reason : '';
+    element('optical-status').textContent = active?.optical ? opticalCapture.reason
+      : result.raw_mm == null ? 'Waiting for a valid sensor reading.' : `Sensor reading: ${result.raw_mm} mm`;
     element('sample-count').textContent = sampleCount.toLocaleString() + ' samples';
     element('force-reading').textContent = format(result.live?.force) + ' N';
     element('adc-reading').textContent = 'ADC ' + format(result.live?.adc, 0);
@@ -299,6 +336,12 @@ async function poll() {
 element('serial-port').onchange = controls;
 element('refresh-ports').onclick = () => action(() => request('ports'));
 element('connect-port').onclick = () => action(() => request(port ? 'disconnect' : 'connect', {port: element('serial-port').value}));
+element('height-mode').onchange = async event => {
+  const mode = event.target.value;
+  const result = await action(() => request('set_height_mode', {mode}));
+  if (!result) element('height-mode').value = config.height_mode;
+};
+element('lock-again').onclick = () => action(() => request('set_height_mode', {mode: 'locked'}));
 element('height-form').onsubmit = event => {
   event.preventDefault();
   action(() => request('set_height', {height_cm: element('grip-height').valueAsNumber}));

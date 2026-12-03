@@ -8,12 +8,12 @@ from openpyxl import Workbook
 
 COLUMNS = (
     "timestamp", "elapsed", "adc", "voltage", "force", "filtered_voltage", "cutoff_hz",
-    "filtered_adc", "grip_height_cm", "zero_adc", "sensitivity",
+    "filtered_adc", "grip_height_cm", "zero_adc", "sensitivity", "distance_mm", "height_mode",
 )
 HEADERS = (
     "Local timestamp", "Elapsed time (s)", "ADC count", "Voltage (V)", "Force (N)",
     "Filtered voltage (V)", "Digital cutoff (Hz)", "Filtered ADC count", "Grip height (cm)",
-    "Zero ADC count", "Sensitivity (ADC / N m)",
+    "Zero ADC count", "Sensitivity (ADC / N m)", "New sensor reading (mm)", "Grip height mode",
 )
 
 
@@ -26,7 +26,7 @@ class MeasurementStore:
         self.writer.execute("CREATE TABLE readings (id INTEGER PRIMARY KEY, generation INTEGER, "
                             "timestamp TEXT, elapsed REAL, adc INTEGER, voltage REAL, force REAL, "
                             "filtered_voltage REAL, cutoff_hz REAL, filtered_adc REAL, "
-                            "grip_height_cm REAL, zero_adc REAL, sensitivity REAL)")
+                            "grip_height_cm REAL, zero_adc REAL, sensitivity REAL, distance_mm INTEGER, height_mode TEXT)")
         self.writer.execute("CREATE INDEX recording_time ON readings(generation, elapsed)")
         self.writer.commit()
 
@@ -34,7 +34,7 @@ class MeasurementStore:
         if not rows:
             return
         with self.writer:
-            self.writer.executemany("INSERT OR IGNORE INTO readings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            self.writer.executemany("INSERT OR IGNORE INTO readings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                     [(row[0], generation, *row[1:]) for row in rows])
 
     def history(self, generation, maximum_id, start, end, limit=2400):
@@ -83,7 +83,7 @@ class MeasurementStore:
                         number = row_index // 1_048_575 + 1
                         sheet = book.create_sheet("Measurements" if number == 1 else f"Measurements {number}")
                         sheet.freeze_panes = "B2"
-                        for column in "ABCDEFGHIJK":
+                        for column in "ABCDEFGHIJKLM":
                             sheet.column_dimensions[column].width = 24 if column != "A" else 36
                         sheet.append(HEADERS)
                     sheet.append(row)

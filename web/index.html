@@ -19,16 +19,24 @@
     </div>
     <div class="controls">
       <form id="height-form">
-        <label for="grip-height">Grip height (cm)</label>
+        <label for="height-mode">Grip height</label>
+        <select id="height-mode" disabled>
+          <option value="manual">Manual</option>
+          <option value="auto">Automatic · live sensor</option>
+          <option value="locked">Lock sensor height</option>
+        </select>
+        <label for="grip-height" id="manual-label">Height (cm)</label>
         <input id="grip-height" type="number" min="0.1" max="10000" step="any" required disabled>
         <button id="save-height" disabled>Save</button>
+        <output id="sensor-height" hidden></output>
+        <button type="button" id="lock-again" hidden>Capture again</button>
       </form>
       <form id="cutoff-form">
         <label for="cutoff-hz">Filter cutoff (Hz)</label>
         <input id="cutoff-hz" type="number" min="0.1" max="49.9" step="any" required disabled>
         <button id="save-cutoff" disabled>Save</button>
       </form>
-      <button id="open-calibration" disabled>Calibrate Force</button>
+      <button id="open-calibration" disabled>Calibration</button>
     </div>
     <p class="hint">Measure grip height from the strain-gauge level to the centre of the hand, along the bar.</p>
     <div class="readings">
@@ -55,7 +63,7 @@
   </section>
 </main>
 <dialog id="calibration-dialog" aria-labelledby="calibration-title">
-  <div class="dialog-header"><h2 id="calibration-title">Calibrate Force</h2><button id="close-calibration" aria-label="Close calibration">×</button></div>
+  <div class="dialog-header"><h2 id="calibration-title">Calibration</h2><button id="close-calibration" aria-label="Close calibration">×</button></div>
   <section class="calibration-card">
     <h3>1. Capture zero</h3>
     <p>Remove applied forces. Leave the mounting fixture in place, then wait for a stable reading.</p>
@@ -75,13 +83,27 @@
     <p id="capture-status" role="status"></p>
   </section>
   <section class="calibration-card">
-    <h3>3. Calibration equation</h3>
+    <h3>3. Calibrate the optical sensor</h3>
+    <p>Place the target at two different grip heights along the bar. For each point, click Edit, enter the height measured from the strain-gauge level, hold still and click Save.</p>
+    <div class="table-scroll">
+      <table id="optical-table">
+        <thead><tr><th scope="col">Point</th><th scope="col">Reference height (cm)</th><th scope="col">Sensor reading (mm)</th><th scope="col">Action</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p class="hint">Use the same hand or target position as in a recording. The sensor column averages fresh readings over the last second.</p>
+    <p id="optical-status" role="status"></p>
+  </section>
+  <section class="calibration-card">
+    <h3>4. Calibration equations</h3>
     <div class="equation">F(ADC, h) = (ADC − ADC₀) / (k<sub>M</sub> × h / 100)</div>
     <p>F is in newtons and h is the grip height in centimetres. ADC is the filtered reading.</p>
     <div class="equation small">Mᵢ = Fᵢ × hᵢ / 100<br>k<sub>M</sub> = Σ[Mᵢ × (ADCᵢ − ADC₀,ᵢ)] / ΣMᵢ²</div>
     <dl id="parameters"><dt>Zero ADC</dt><dd id="parameter-zero">—</dd><dt>k<sub>M</sub> (ADC / N·m)</dt><dd id="parameter-k">—</dd><dt>Fit RMSE (N)</dt><dd id="parameter-rmse">—</dd><dt>Maximum fit error (N)</dt><dd id="parameter-error">—</dd></dl>
     <p id="formula-status">Save all three points to calculate the relation.</p>
     <p class="hint">Each point retains the zero used when it was captured. Capturing a new zero updates the baseline for subsequent measurements.</p>
+    <p>Optical grip height in centimetres, from sensor distance d in millimetres</p>
+    <div class="equation small" id="optical-equation">Save both optical points to calculate h(d).</div>
     <details>
       <summary>Check with another known force</summary>
       <form id="check-form">

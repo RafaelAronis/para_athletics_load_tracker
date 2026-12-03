@@ -12,10 +12,11 @@ class VoltageReading:
     monotonic_time: float
     adc: int
     voltage: float
+    distance_mm: int | None = None
 
 
 class ESP32Monitor:
-    line_format = re.compile(rb"(\d{1,4})\s*\|\s*(\d\.\d{3}) V")
+    line_format = re.compile(rb"(\d{1,4})\s*\|\s*(\d\.\d{3}) V(?:\s*\|\s*(\d{1,5}) mm)?")
 
     def __init__(self, port: str):
         self.port = port
@@ -43,7 +44,8 @@ class ESP32Monitor:
         adc, voltage = int(match[1]), float(match[2])
         if adc > 4095 or voltage > 3.3:
             return None
-        return VoltageReading(datetime.now().astimezone(), time.monotonic(), adc, voltage)
+        distance = int(match[3]) if match[3] is not None else None
+        return VoltageReading(datetime.now().astimezone(), time.monotonic(), adc, voltage, distance)
 
     def close(self):
         if self.connection is not None:
