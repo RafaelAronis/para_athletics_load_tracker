@@ -10,7 +10,7 @@ Real-time force and bar deflection telemetry system using ESP32 and strain gauge
 
 ## Download for Windows
 
-[**Download Para Athletics Load Tracker v0.1.0 for Windows (x64)**](https://github.com/RafaelAronis/para_athletics_load_tracker/releases/download/v0.1.0/ParaAthleticsLoadTracker-v0.1.0-windows-x64.exe)
+[**Download Para Athletics Load Tracker v0.2.0 for Windows (x64)**](https://github.com/RafaelAronis/para_athletics_load_tracker/releases/download/v0.2.0/ParaAthleticsLoadTracker-v0.2.0-windows-x64.exe)
 
 This [preview release](https://github.com/RafaelAronis/para_athletics_load_tracker/releases/tag/v0.1.0) runs without a Python installation.
 
